@@ -34,6 +34,9 @@ import (
 )
 
 func cmdClaudeDesktop(args []string, ch channels) error {
+	if len(args) == 0 {
+		return fmt.Errorf("claude-desktop needs an action: on, off, status or open")
+	}
 	action, rest := args[0], args[1:]
 	switch action {
 	case "on":

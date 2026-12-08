@@ -96,8 +96,8 @@ func run(args []string, h *ladder.Handoff, ch channels) error {
 		err = runShape("unauth", args[1:], ch, func(_ []string, ch channels) error { return cmdUnauth(ch) })
 	case "gateway":
 		err = runShape("gateway", args[1:], ch, cmdGateway)
-	case "desktop":
-		err = runShape("desktop", args[1:], ch, cmdDesktop)
+	case "codex-desktop":
+		err = runShape("codex-desktop", args[1:], ch, cmdDesktop)
 	case "claude-desktop":
 		err = runShape("claude-desktop", args[1:], ch, cmdClaudeDesktop)
 	case "claude-desktop-cred":
@@ -117,6 +117,14 @@ func run(args []string, h *ladder.Handoff, ch channels) error {
 	case "update":
 		err = runShape("update", args[1:], ch, func(_ []string, ch channels) error { return cmdUpdate(ch) })
 	default:
+		if args[0] == "desktop" {
+			// Renamed in v0.5.0 to sit beside claude-desktop: the old
+			// name no longer runs anything, and says where it went.
+			fmt.Fprintln(ch.stderr, "`kyacode desktop` was renamed to `kyacode codex-desktop` (same actions: on, off, status, open)")
+			fmt.Fprintln(ch.stderr)
+			usage(ch.stdout)
+			os.Exit(tierUsageMisuse)
+		}
 		fmt.Fprintf(ch.stderr, "unknown command %q\n\n", args[0])
 		usage(ch.stdout)
 		os.Exit(tierUsageMisuse)
@@ -136,9 +144,9 @@ Usage:
   kyacode status            Key / gateway / harness overview
   kyacode models            List gateway models (direct, `+gateway.RequestTimeout.String()+` timeout)
   kyacode launch <harness> [model] [-- extra args...]
-  kyacode desktop on [model]|off|status|open
-                             Wire, unwire, inspect or launch the ChatGPT
-                             desktop app on the gateway (experimental);
+  kyacode codex-desktop on [model]|off|status|open
+                             Wire, unwire, inspect or launch the Codex
+                             (ChatGPT) desktop app on the gateway (experimental);
                              on macOS, on takes the model the gateway
                              home is built for
   kyacode claude-desktop on [model]|off|status|open

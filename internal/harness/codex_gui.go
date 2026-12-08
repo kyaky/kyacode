@@ -371,7 +371,7 @@ func PrepareCodexDesktopHome(ep Endpoint, model, enginePath, verified string) (s
 	}
 	lease, err := sandbox.AcquireLease(sb.Root())
 	if err != nil {
-		return "", "", fmt.Errorf("a gateway desktop instance is running on %s - quit it, then re-run `kyacode desktop on` (%v)", sb.Root(), err)
+		return "", "", fmt.Errorf("a gateway desktop instance is running on %s - quit it, then re-run `kyacode codex-desktop on <model>` (%v)", sb.Root(), err)
 	}
 	defer lease.Release()
 	_, version, err := writeCodexGuiHome(shim.DesktopHomeName, ep, model, Resolve(ep, model), enginePath, true)

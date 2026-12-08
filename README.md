@@ -218,7 +218,7 @@ without it.
 | `kyacode status`                                 | key / gateway / harness overview; runs the orphan sweep                                           |
 | `kyacode models`                                 | list gateway models (10s timeout)                                                                 |
 | `kyacode launch <harness> [model] [-- extra args...]` | spawn a harness against the gateway                                                          |
-| `kyacode desktop on [model]\|off\|status\|open`  | wire, unwire, inspect or launch the ChatGPT desktop app on the gateway (experimental; macOS `on` takes a model) |
+| `kyacode codex-desktop on [model]\|off\|status\|open` | wire, unwire, inspect or launch the Codex (ChatGPT) desktop app on the gateway (experimental; macOS `on` takes a model; named `desktop` before v0.5.0) |
 | `kyacode claude-desktop on\|off\|status\|open`   | wire, unwire, inspect or launch the Claude desktop app on the gateway (experimental)              |
 | `kyacode claude-desktop-cred`                    | internal: prints the gateway token for the desktop credential helper                              |
 | `kyacode version`                                | print the build's version (tagged releases stamp semver)                                          |
@@ -402,21 +402,21 @@ The ChatGPT desktop app's Codex view can run on the gateway too. The
 mechanism is different from the extension's: MSIX activation rebuilds the
 app's process environment from the registry, so the only channel that
 reaches the host's backend selection is a registry variable,
-`CODEX_CLI_PATH`, pointing at the same engine shim. `kyacode desktop on`
+`CODEX_CLI_PATH`, pointing at the same engine shim. `kyacode codex-desktop on`
 writes it (refusing to overwrite a foreign value, recording the prior
-state for an exact restore), `kyacode desktop off` unwinds it, and
-`kyacode desktop status` reports every layer.
+state for an exact restore), `kyacode codex-desktop off` unwinds it, and
+`kyacode codex-desktop status` reports every layer.
 
 The shim decides at spawn time what a desktop spawn means, by walking its
 ancestor chain:
 
 | spawned by | command line marker | engine behaviour |
 |---|---|---|
-| gateway instance (via `kyacode desktop open`) | the dedicated profile dir (`~/.kyacode/codex-gui-electron`) | gateway wiring: the persistent home, the key from `~/.kyacode/token`, one live engine per home |
+| gateway instance (via `kyacode codex-desktop open`) | the dedicated profile dir (`~/.kyacode/codex-gui-electron`) | gateway wiring: the persistent home, the key from `~/.kyacode/token`, one live engine per home |
 | your everyday desktop instance | no marker | vanilla passthrough to the desktop's own managed runtime, environment untouched |
 | (cloud `exec-server` spawns) | gateway instance only | refused with a note: cloud environments are unavailable in gateway mode |
 
-`kyacode desktop open` launches a gateway instance on the dedicated
+`kyacode codex-desktop open` launches a gateway instance on the dedicated
 electron profile, so it can run side by side with your everyday signed-in
 app. The everyday instance keeps its ChatGPT sign-in and its real
 `~/.codex` wiring byte-for-byte; mixing the two is what the shim's
@@ -433,7 +433,7 @@ ChatGPT-account features (memory, usage page) are absent there by design.
 
 The macOS app (ChatGPT.app, bundle id `com.openai.codex`) needs no global
 wiring. Nothing like the registry variable exists there: the app reads
-`CODEX_CLI_PATH` from its own environment, so `kyacode desktop open`
+`CODEX_CLI_PATH` from its own environment, so `kyacode codex-desktop open`
 starts a separate instance (`open -n`) whose environment alone points its
 engine at the shim, on its own profile (`~/.kyacode/codex-gui-electron`)
 and its own gateway home (`~/.kyacode/codex-desktop`, apart from the
@@ -441,8 +441,8 @@ editor's `codex-gui` home). Your everyday ChatGPT instance never sees any of
 it, so there is no vanilla passthrough and nothing to unwind.
 
 ```sh
-kyacode desktop on glm-5.3-flash   # build the gateway home for a model
-kyacode desktop open               # launch the gateway instance
+kyacode codex-desktop on glm-5.3-flash   # build the gateway home for a model
+kyacode codex-desktop open               # launch the gateway instance
 ```
 
 - `on <model>` builds the gateway home with the app's own bundled engine

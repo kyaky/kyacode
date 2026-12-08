@@ -6,7 +6,7 @@ package main
 // second, fully separate instance when started with
 // CODEX_ELECTRON_USER_DATA_PATH pointing at its own profile (the app's
 // own second-instance launcher does exactly `open -n --env ...`). So on
-// macOS nothing global is wired: `desktop open` starts a gateway
+// macOS nothing global is wired: `codex-desktop open` starts a gateway
 // instance whose OWN environment points the engine at the kyacode shim,
 // and the user's everyday instance never sees any of it.
 //
@@ -258,7 +258,7 @@ var codexDesktopLaunchdCLIPath = func() string {
 
 func cmdDesktopMac(action string, rest []string, ch channels) error {
 	if action != "on" && len(rest) > 0 {
-		return fmt.Errorf("desktop %s takes no model argument (got %s) - the model belongs to `on`", action, strings.Join(rest, " "))
+		return fmt.Errorf("codex-desktop %s takes no model argument (got %s) - the model belongs to `on`", action, strings.Join(rest, " "))
 	}
 	switch action {
 	case "on":
@@ -267,7 +267,7 @@ func cmdDesktopMac(action string, rest []string, ch channels) error {
 			model = strings.TrimSpace(rest[0])
 		}
 		if model == "" {
-			return fmt.Errorf("desktop on needs a model on macOS: kyacode desktop on <model> (see `kyacode models`)")
+			return fmt.Errorf("codex-desktop on needs a model on macOS: kyacode codex-desktop on <model> (see `kyacode models`)")
 		}
 		return cmdDesktopOnMac(model, ch)
 	case "off":
@@ -277,7 +277,7 @@ func cmdDesktopMac(action string, rest []string, ch channels) error {
 	case "open":
 		return cmdDesktopOpenMac(ch)
 	default:
-		return fmt.Errorf("unknown desktop action %q (want on, off, status or open)", action)
+		return fmt.Errorf("unknown codex-desktop action %q (want on, off, status or open)", action)
 	}
 }
 
@@ -311,7 +311,7 @@ func cmdDesktopOnMac(model string, ch channels) error {
 	fmt.Fprintf(ch.stdout, "  home:   %s (model %s, no key stored there)\n", home, model)
 	fmt.Fprintf(ch.stdout, "  shim:   %s\n", dst)
 	fmt.Fprintln(ch.stdout, "  nothing global changed: your everyday ChatGPT instance keeps its own engine and sign-in")
-	fmt.Fprintln(ch.stdout, "  launch the gateway instance with: kyacode desktop open")
+	fmt.Fprintln(ch.stdout, "  launch the gateway instance with: kyacode codex-desktop open")
 	return nil
 }
 
@@ -325,7 +325,7 @@ func cmdDesktopOpenMac(ch channels) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(home, "config.toml")); err != nil {
-		return fmt.Errorf("no gateway home yet - run `kyacode desktop on <model>` first")
+		return fmt.Errorf("no gateway home yet - run `kyacode codex-desktop on <model>` first")
 	}
 	app, engine, err := codexDesktopApp()
 	if err != nil {
@@ -361,15 +361,15 @@ func cmdDesktopOpenMac(ch channels) error {
 	}
 	switch ls := codexDesktopLoginShellCLIPath(launchEnv); {
 	case ls.err != nil:
-		fmt.Fprintf(ch.stdout, "warning: could not check your login shell for a CODEX_CLI_PATH export (%v); if `kyacode desktop status` shows no gateway engine after launch, look there\n", ls.err)
+		fmt.Fprintf(ch.stdout, "warning: could not check your login shell for a CODEX_CLI_PATH export (%v); if `kyacode codex-desktop status` shows no gateway engine after launch, look there\n", ls.err)
 	case ls.set && ls.value != shimExe:
-		return fmt.Errorf("your login shell exports CODEX_CLI_PATH=%q, and the app re-reads the login shell's environment at startup, so the gateway instance would not run through the kyacode shim - remove that export from your shell startup files, then re-run `kyacode desktop open`", ls.value)
+		return fmt.Errorf("your login shell exports CODEX_CLI_PATH=%q, and the app re-reads the login shell's environment at startup, so the gateway instance would not run through the kyacode shim - remove that export from your shell startup files, then re-run `kyacode codex-desktop open`", ls.value)
 	case ls.profileSet && ls.profile != profile:
-		return fmt.Errorf("your login shell exports %s=%q, and the app re-reads the login shell's environment at startup, so the shim would not recognise the gateway instance - remove that export from your shell startup files, then re-run `kyacode desktop open`", shim.EnvDesktopProfile, ls.profile)
+		return fmt.Errorf("your login shell exports %s=%q, and the app re-reads the login shell's environment at startup, so the shim would not recognise the gateway instance - remove that export from your shell startup files, then re-run `kyacode codex-desktop open`", shim.EnvDesktopProfile, ls.profile)
 	}
 	running, err := codexDesktopInstanceRunning(profile)
 	if err == nil && running {
-		fmt.Fprintln(ch.stdout, "note: a gateway instance is already running; open brings it forward (quit it first to pick up a new `desktop on`)")
+		fmt.Fprintln(ch.stdout, "note: a gateway instance is already running; open brings it forward (quit it first to pick up a new `codex-desktop on`)")
 	}
 	args := []string{"-n", "-a", app}
 	for _, kv := range launchEnv {
@@ -397,14 +397,14 @@ func cmdDesktopStatusMac(ch channels) error {
 		if _, err := os.Stat(dst); err == nil {
 			fmt.Fprintf(ch.stdout, "shim:     installed at %s\n", dst)
 		} else {
-			fmt.Fprintln(ch.stdout, "shim:     missing (run `kyacode desktop on <model>`)")
+			fmt.Fprintln(ch.stdout, "shim:     missing (run `kyacode codex-desktop on <model>`)")
 		}
 	}
 	if home, err := shim.DesktopHomeDir(); err == nil {
 		if _, err := os.Stat(filepath.Join(home, "config.toml")); err == nil {
 			fmt.Fprintf(ch.stdout, "home:     %s\n", home)
 		} else {
-			fmt.Fprintln(ch.stdout, "home:     missing (run `kyacode desktop on <model>`)")
+			fmt.Fprintln(ch.stdout, "home:     missing (run `kyacode codex-desktop on <model>`)")
 		}
 	}
 	profile := shim.ElectronProfileDirValue()
@@ -413,7 +413,7 @@ func cmdDesktopStatusMac(ch channels) error {
 	} else if running {
 		fmt.Fprintf(ch.stdout, "instance: a gateway instance is running (profile %s)\n", profile)
 	} else {
-		fmt.Fprintln(ch.stdout, "instance: not running (launch with `kyacode desktop open`)")
+		fmt.Fprintln(ch.stdout, "instance: not running (launch with `kyacode codex-desktop open`)")
 	}
 	if v := codexDesktopLaunchdCLIPath(); v != "" {
 		fmt.Fprintf(ch.stdout, "launchd:  CODEX_CLI_PATH=%s is set for every app (launchctl setenv) - kyacode never sets it; your everyday instance runs that engine\n", v)
@@ -424,7 +424,7 @@ func cmdDesktopStatusMac(ch channels) error {
 // cmdDesktopOffMac: the macOS route keeps no global state, so there is
 // nothing to unwire.
 func cmdDesktopOffMac(ch channels) error {
-	fmt.Fprintln(ch.stdout, "nothing to unwire on macOS: kyacode changes no global setting, and the gateway exists only in instances `kyacode desktop open` starts")
+	fmt.Fprintln(ch.stdout, "nothing to unwire on macOS: kyacode changes no global setting, and the gateway exists only in instances `kyacode codex-desktop open` starts")
 	if running, err := codexDesktopInstanceRunning(shim.ElectronProfileDirValue()); err == nil && running {
 		fmt.Fprintln(ch.stdout, "  a gateway instance is running now - quit it (ChatGPT > Quit in that window) to stop using the gateway")
 	}

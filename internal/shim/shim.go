@@ -199,14 +199,14 @@ const (
 	desktopModeGateway        // kyacode-launched desktop instance: gateway wiring
 )
 
-// The macOS desktop route's spawn contract. `kyacode desktop open`
+// The macOS desktop route's spawn contract. `kyacode codex-desktop open`
 // launches a separate app instance (`open -n --env ...`) whose
 // environment carries EnvDesktopProfile beside CODEX_CLI_PATH; the app
 // passes its environment to every engine spawn, so the shim reads its
 // mode from that row instead of walking process ancestry (the Windows
 // route's registry delivery reaches the everyday instance too, which is
 // why it needs the walk). The ENGINE never rides the environment: it is
-// the record `desktop on`/`open` write into the desktop home after
+// the record `codex-desktop on`/`open` write into the desktop home after
 // checking the app's code signature, so nothing a login shell exports
 // can choose the binary that receives the key.
 const EnvDesktopProfile = "KYACODE_DESKTOP_PROFILE"
@@ -224,7 +224,7 @@ const desktopEngineRecordName = "desktop-engine.json"
 // times): a spawn hands the key over only while the file at the path is
 // still that file, so replacing the engine after `open` verified it
 // (an app update, or anything else) fails the spawn until the next
-// `desktop open` re-verifies. Checking the signature itself takes about
+// `codex-desktop open` re-verifies. Checking the signature itself takes about
 // a second, too slow for every spawn; the fingerprint is a stat.
 type desktopEngineRecord struct {
 	Engine      string `json:"engine"`
@@ -326,13 +326,13 @@ func macDesktopTarget() (home, engine string, err error) {
 		return "", "", fmt.Errorf("gateway desktop spawn without a usable engine: %v", err)
 	}
 	if fp, err := engineFingerprint(rec.Engine); err != nil || rec.Fingerprint == "" || fp != rec.Fingerprint {
-		return "", "", fmt.Errorf("the engine at %s changed since kyacode verified it (an app update?) - quit this gateway instance and run `kyacode desktop open` again", rec.Engine)
+		return "", "", fmt.Errorf("the engine at %s changed since kyacode verified it (an app update?) - quit this gateway instance and run `kyacode codex-desktop open` again", rec.Engine)
 	}
 	return home, rec.Engine, nil
 }
 
 // MacDesktopApps lists the app bundles the macOS route accepts: the
-// system and per-user Applications folders. `desktop open` looks there
+// system and per-user Applications folders. `codex-desktop open` looks there
 // and the shim re-checks the recorded engine against the same list. A
 // seam for tests.
 var MacDesktopApps = func() []string {
@@ -348,7 +348,7 @@ var MacDesktopApps = func() []string {
 // engine. Pure, so every CI runner pins it whatever its own separator.
 func macEngineSyntax(p string, apps []string) error {
 	if p == "" {
-		return fmt.Errorf("no engine recorded - run `kyacode desktop on <model>` or `kyacode desktop open`")
+		return fmt.Errorf("no engine recorded - run `kyacode codex-desktop on <model>` or `kyacode codex-desktop open`")
 	}
 	if !path.IsAbs(p) || path.Clean(p) != p {
 		return fmt.Errorf("engine %q is not a clean absolute path", p)
@@ -547,7 +547,7 @@ func runLegacy(fail func(string, ...any) int, rec *runtimeRecord) int {
 func runGatewayEngine(fail func(string, ...any) int, argv []string, home, engine string, lease bool) int {
 	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
 		if engine != "" {
-			return fail("no desktop gateway home yet — run `kyacode desktop on <model>` first")
+			return fail("no desktop gateway home yet — run `kyacode codex-desktop on <model>` first")
 		}
 		return fail("no GUI home yet — run `kyacode launch codex-gui <model>` first")
 	}
@@ -722,7 +722,7 @@ func Install() error {
 		return err
 	}
 	// A temp file of this call's own: two concurrent installs (two
-	// `desktop open`s) never share a staging path.
+	// `codex-desktop open`s) never share a staging path.
 	f, err := os.CreateTemp(d, filepath.Base(dst)+".*.new")
 	if err != nil {
 		return err

@@ -110,11 +110,12 @@ var shapeTable = []argShape{
 		leak: echoFree, style: exactlyOne, tier: tierFailedCommand,
 	},
 	{
-		// desktop's first argument is the ACTION (on|off|status|open);
-		// on macOS `on` takes the MODEL the gateway home is built for
+		// codex-desktop (the Codex/ChatGPT desktop app; named `desktop`
+		// before v0.5.0) takes the ACTION (on|off|status|open) first; on
+		// macOS `on` takes the MODEL the gateway home is built for
 		// (Windows builds that home with `launch codex-gui` and refuses
 		// it). The body owns both vocabularies and their refusals.
-		name: "desktop", maxArgs: 2, helpFirst: true, noun: "model",
+		name: "codex-desktop", maxArgs: 2, helpFirst: true, noun: "model",
 		leak: echoFree, style: actionOptionalData, tier: tierFailedCommand,
 	},
 	{

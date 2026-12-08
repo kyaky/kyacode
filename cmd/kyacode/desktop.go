@@ -22,15 +22,18 @@ import (
 )
 
 func cmdDesktop(args []string, ch channels) error {
+	if len(args) == 0 {
+		return fmt.Errorf("codex-desktop needs an action: on, off, status or open")
+	}
 	action, rest := args[0], args[1:]
 	if runtime.GOOS == "darwin" {
 		return cmdDesktopMac(action, rest, ch)
 	}
 	if len(rest) > 0 {
 		if action == "on" {
-			return fmt.Errorf("desktop on takes no model on %s - the gateway home is built by `kyacode launch codex-gui <model>`", runtime.GOOS)
+			return fmt.Errorf("codex-desktop on takes no model on %s - the gateway home is built by `kyacode launch codex-gui <model>`", runtime.GOOS)
 		}
-		return fmt.Errorf("desktop %s takes no model argument (got %s)", action, strings.Join(rest, " "))
+		return fmt.Errorf("codex-desktop %s takes no model argument (got %s)", action, strings.Join(rest, " "))
 	}
 	switch action {
 	case "on":
@@ -42,7 +45,7 @@ func cmdDesktop(args []string, ch channels) error {
 	case "open":
 		return cmdDesktopOpen(ch)
 	default:
-		return fmt.Errorf("unknown desktop action %q (want on, off, status or open)", action)
+		return fmt.Errorf("unknown codex-desktop action %q (want on, off, status or open)", action)
 	}
 }
 
@@ -64,8 +67,8 @@ func cmdDesktopOn(ch channels) error {
 	fmt.Fprintln(ch.stdout, "desktop wired: the desktop app's engine now spawns through the kyacode shim")
 	fmt.Fprintf(ch.stdout, "  override: CODEX_CLI_PATH=%s\n", dst)
 	fmt.Fprintln(ch.stdout, "  everyday desktop instances keep their vanilla engine; kyacode-launched ones run on the gateway home")
-	fmt.Fprintln(ch.stdout, "  launch a gateway instance with: kyacode desktop open")
-	fmt.Fprintln(ch.stdout, "  revoke with: kyacode desktop off")
+	fmt.Fprintln(ch.stdout, "  launch a gateway instance with: kyacode codex-desktop open")
+	fmt.Fprintln(ch.stdout, "  revoke with: kyacode codex-desktop off")
 	return nil
 }
 
@@ -86,7 +89,7 @@ func cmdDesktopStatus(ch channels) error {
 	if _, err := os.Stat(dst); err == nil {
 		fmt.Fprintf(ch.stdout, "shim:     installed at %s\n", dst)
 	} else {
-		fmt.Fprintf(ch.stdout, "shim:     missing (run `kyacode desktop on`)\n")
+		fmt.Fprintf(ch.stdout, "shim:     missing (run `kyacode codex-desktop on`)\n")
 	}
 	enabled := false
 	if p, err := shim.EnableFlagPath(); err == nil {
@@ -121,7 +124,7 @@ func cmdDesktopStatus(ch channels) error {
 
 // cmdDesktopOpen launches a gateway desktop instance: the app exe with
 // the dedicated electron profile whose marker the shim's ancestry check
-// reads. Requires the wiring (`desktop on`) and the GUI home (a
+// reads. Requires the wiring (`codex-desktop on`) and the GUI home (a
 // `kyacode launch codex-gui <model>` run).
 func cmdDesktopOpen(ch channels) error {
 	cur, ours, err := shim.DesktopCLIPATHState()
@@ -129,7 +132,7 @@ func cmdDesktopOpen(ch channels) error {
 		return err
 	}
 	if cur == "" || !ours {
-		return fmt.Errorf("the desktop wiring is off - run `kyacode desktop on` first (current CODEX_CLI_PATH: %s)", displayValue(cur))
+		return fmt.Errorf("the desktop wiring is off - run `kyacode codex-desktop on` first (current CODEX_CLI_PATH: %s)", displayValue(cur))
 	}
 	home, err := shim.HomeDir()
 	if err != nil {

@@ -81,7 +81,7 @@ func swap[T any](t *testing.T, p *T, v T) {
 	t.Cleanup(func() { *p = prev })
 }
 
-// TestDesktopMacOnBuildsTheHomeWithoutAnEditor pins `desktop on <model>`
+// TestDesktopMacOnBuildsTheHomeWithoutAnEditor pins `codex-desktop on <model>`
 // on macOS: the model is required, the home is written with the model
 // pin, the shim is installed, and neither the editor's runtime record
 // nor its enable flag is touched.
@@ -132,7 +132,7 @@ func TestDesktopMacOpenLaunchesAnIsolatedInstance(t *testing.T) {
 	f := newMacDesktopFixture(t)
 	var out bytes.Buffer
 	ch := channels{stdout: &out, stderr: &out}
-	if err := cmdDesktopMac("open", nil, ch); err == nil || !strings.Contains(err.Error(), "desktop on") {
+	if err := cmdDesktopMac("open", nil, ch); err == nil || !strings.Contains(err.Error(), "kyacode codex-desktop on <model>") {
 		t.Fatalf("open without a home: %v", err)
 	}
 	if err := cmdDesktopMac("on", []string{"glm-5.3-flash"}, ch); err != nil {

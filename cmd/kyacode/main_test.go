@@ -1550,3 +1550,25 @@ func TestStatusOnBareHomeServesWithoutCreatingTheRoot(t *testing.T) {
 		t.Errorf("persisted %q", got)
 	}
 }
+
+// `desktop` was renamed to `codex-desktop` in v0.5.0: the old name runs
+// nothing, exits at the usage tier, and says where it went (the full
+// sentence, not just the usage text that lists the new name anyway);
+// the new name dispatches; both desktop commands refuse a missing action
+// instead of panicking.
+func TestDesktopWasRenamedToCodexDesktop(t *testing.T) {
+	e := newCLIEnv(t, "https://127.0.0.1:1")
+	out, exit := e.run(t, "desktop", "status")
+	if exit != 2 || !strings.Contains(out, "`kyacode desktop` was renamed to `kyacode codex-desktop`") || !strings.Contains(out, "Usage:") {
+		t.Fatalf("old name: exit %d\n%s", exit, out)
+	}
+	if out, exit := e.run(t, "codex-desktop", "bogus"); exit != 1 || !strings.Contains(out, "unknown codex-desktop action") {
+		t.Fatalf("new name: exit %d\n%s", exit, out)
+	}
+	for _, cmd := range []string{"codex-desktop", "claude-desktop"} {
+		out, exit := e.run(t, cmd)
+		if exit != 1 || !strings.Contains(out, cmd+" needs an action") || strings.Contains(out, "panic") {
+			t.Fatalf("%s with no action: exit %d\n%s", cmd, exit, out)
+		}
+	}
+}
