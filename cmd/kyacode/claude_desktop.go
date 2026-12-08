@@ -3,7 +3,8 @@ package main
 // cmdClaudeDesktop: the Claude Desktop third-party-inference wiring.
 // Unlike the codex desktop route (a registry override + spawn-time
 // discrimination), Claude's 3P mode is configured by two files under
-// %LOCALAPPDATA%\Claude-3p\configLibrary and applies app-wide at the
+// %LOCALAPPDATA%\Claude-3p\configLibrary (macOS: ~/Library/Application
+// Support/Claude-3p/configLibrary) and applies app-wide at the
 // next launch: the whole app - Chat included - runs on the gateway, the
 // claude.ai sign-in is bypassed, and there is no per-instance
 // coexistence to be had. `on` says so loudly.
@@ -15,11 +16,14 @@ package main
 // rotation take effect on the helper's next invocation.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"kyacode/internal/claude3p"
@@ -115,7 +119,7 @@ func cmdClaudeDesktopOn(model string, ch channels) error {
 		pinned := rows[idx]
 		rows = append([]claude3p.Model{pinned}, slices.Delete(slices.Clone(rows), idx, idx+1)...)
 	}
-	helper, err := os.Executable()
+	helper, err := claudeDesktopHelperPath()
 	if err != nil {
 		return err
 	}
@@ -143,9 +147,57 @@ func cmdClaudeDesktopOn(model string, ch channels) error {
 	}
 	fmt.Fprintf(ch.stdout, "  credential: the app calls this kyacode binary as its credential helper - the key lives only in ~/.kyacode/token\n")
 	fmt.Fprintln(ch.stdout, "  semantics: the claude.ai sign-in is bypassed, chat runs on gateway models, cloud environments and Computer Use are unavailable")
+	if warn := claudeDesktopTCCWarning(helper); warn != "" {
+		fmt.Fprintln(ch.stdout, "  warning: "+warn)
+	}
+	if runtime.GOOS == "darwin" {
+		fmt.Fprintln(ch.stdout, "  launch with: kyacode claude-desktop open (quit Claude first: the mode is chosen at launch)")
+		fmt.Fprintln(ch.stdout, "  revert with: kyacode claude-desktop off (your claude.ai sign-in lives in a separate profile and comes back)")
+		return nil
+	}
 	fmt.Fprintln(ch.stdout, "  launch with: kyacode claude-desktop open")
 	fmt.Fprintln(ch.stdout, "  revert with: kyacode claude-desktop off (the app returns to its sign-in screen)")
 	return nil
+}
+
+// claudeDesktopHelperPath is the credential helper the config names: the
+// running kyacode binary. The app spawns it by path with no PATH lookup
+// and no shell, so it must be absolute; on macOS and Linux a symlinked
+// install is resolved to the real file (a later reinstall that replaces
+// the link target keeps working either way, but the resolved path is
+// what the app's own validation and TCC attribution see).
+func claudeDesktopHelperPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS != "windows" {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+	}
+	return exe, nil
+}
+
+// claudeDesktopTCCWarning flags a helper inside a macOS privacy-protected
+// folder: the app spawns the helper as its own TCC-responsible process,
+// and a binary under ~/Desktop, ~/Documents or ~/Downloads can be denied
+// (the app then reports "tcc-denied" and the gateway calls fail).
+func claudeDesktopTCCWarning(helper string) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	for _, d := range []string{"Desktop", "Documents", "Downloads"} {
+		root := filepath.Join(home, d) + string(os.PathSeparator)
+		if strings.HasPrefix(helper, root) {
+			return fmt.Sprintf("the helper %s sits in ~/%s, which macOS privacy protection may block for the app - install kyacode outside it (the installer uses ~/.local/bin)", helper, d)
+		}
+	}
+	return ""
 }
 
 // claudeDesktopPicker turns the Anthropic-shaped catalog into picker rows
@@ -207,10 +259,22 @@ func claudeDesktopRowName(r claude3p.Model) string {
 }
 
 func cmdClaudeDesktopOff(ch channels) error {
-	if err := claude3p.Remove(); err != nil {
+	after, err := claude3p.Remove()
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(ch.stdout, "claude desktop wiring removed (the app returns to its sign-in screen at the next launch)")
+	if managed := claude3p.ManagedPrefs(); len(managed) > 0 {
+		fmt.Fprintf(ch.stdout, "claude desktop wiring removed; a managed preference file is present (%s), so device policy decides what the app runs next\n", strings.Join(managed, ", "))
+		return nil
+	}
+	switch after {
+	case claude3p.StateHybrid:
+		fmt.Fprintln(ch.stdout, "claude desktop wiring removed; the app probably follows its hybrid (enterprise bootstrap) pointer at the next launch")
+	case claude3p.StateForeign:
+		fmt.Fprintln(ch.stdout, "claude desktop wiring removed; the app runs your other configuration at the next launch")
+	default:
+		fmt.Fprintln(ch.stdout, "claude desktop wiring removed (the app returns to its sign-in screen at the next launch)")
+	}
 	return nil
 }
 
@@ -231,10 +295,26 @@ func cmdClaudeDesktopStatus(ch channels) error {
 		fmt.Fprintf(ch.stdout, "config:   kyacode's entry exists but another configuration is applied (%s.json) - re-run `claude-desktop on` to re-apply\n", applied)
 	case claude3p.StateForeign:
 		fmt.Fprintf(ch.stdout, "config:   a non-kyacode configuration is applied (%s.json) - kyacode will not touch it\n", applied)
+	case claude3p.StateHybrid:
+		fmt.Fprintln(ch.stdout, "config:   _meta.json carries a hybrid (enterprise bootstrap) pointer, which the app follows when its URL is valid - kyacode will not touch the configuration")
 	}
-	helper, err := os.Executable()
+	helper, err := claudeDesktopHelperPath()
 	if err == nil {
 		fmt.Fprintf(ch.stdout, "helper:   %s claude-desktop-cred\n", helper)
+		if warn := claudeDesktopTCCWarning(helper); warn != "" {
+			fmt.Fprintln(ch.stdout, "warning:  "+warn)
+		}
+	}
+	// The app's own chooser file can veto the library: a "1p" choice
+	// made in the app boots it first-party whatever is applied.
+	if mode, err := claude3p.DeploymentMode(); err != nil {
+		fmt.Fprintf(ch.stdout, "chooser:  unreadable (%v)\n", err)
+	} else if mode == "1p" {
+		fmt.Fprintln(ch.stdout, "chooser:  the app was set to claude.ai (deploymentMode 1p) - it boots first-party until you pick the gateway configuration in its chooser")
+	}
+	// macOS MDM-managed preferences replace the local library outright.
+	for _, p := range claude3p.ManagedPrefs() {
+		fmt.Fprintf(ch.stdout, "managed:  %s found - if it holds managed settings, they replace the local configLibrary\n", p)
 	}
 	return nil
 }
@@ -249,6 +329,13 @@ func cmdClaudeDesktopOpen(ch channels) error {
 	if state != claude3p.StateOurs {
 		return fmt.Errorf("the claude desktop wiring is not applied - run `kyacode claude-desktop on` first")
 	}
+	switch runtime.GOOS {
+	case "darwin":
+		return claudeDesktopOpenMac(ch)
+	case "windows":
+	default:
+		return fmt.Errorf("claude-desktop open launches the Windows or macOS app; on %s start your Claude build yourself (the configuration is written)", runtime.GOOS)
+	}
 	exe, err := claudeDesktopAppExe()
 	if err != nil {
 		return err
@@ -258,7 +345,67 @@ func cmdClaudeDesktopOpen(ch channels) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch %s: %w", exe, err)
 	}
-	fmt.Fprintf(ch.stdout, "claude desktop launched (3P mode; the Code tab runs on the gateway)\n")
+	fmt.Fprintln(ch.stdout, claudeDesktopLaunchedLine())
+	return nil
+}
+
+// claudeDesktopLaunchedLine is the launch report. When the app's own
+// chooser holds a claude.ai choice (deploymentMode "1p"), the app boots
+// first-party whatever kyacode applied, so the report says that instead
+// of claiming gateway mode - a prompt typed there goes to claude.ai.
+func claudeDesktopLaunchedLine() string {
+	// Device policy outranks everything local, so it is checked first.
+	if managed := claude3p.ManagedPrefs(); len(managed) > 0 {
+		return "claude desktop launched; a managed preference file is present (" + strings.Join(managed, ", ") + "): device policy outranks both the gateway configuration and the app's own chooser, so check which mode the app shows before sending anything"
+	}
+	if mode, err := claude3p.DeploymentMode(); err == nil && mode == "1p" {
+		return "claude desktop launched, but FIRST-PARTY: the app's own chooser is set to claude.ai (deploymentMode 1p), so it ignores the gateway configuration - pick the gateway configuration in the app to switch"
+	}
+	return "claude desktop launched (3P mode; the Code tab runs on the gateway)"
+}
+
+// claudeDesktopBundleID is the macOS app's bundle identifier.
+const claudeDesktopBundleID = "com.anthropic.claudefordesktop"
+
+// claudeDesktopRunning reports whether the macOS app's main process is
+// alive (pgrep exits 1 for no match; anything else is an error). A seam
+// for tests.
+var claudeDesktopRunning = func() (bool, error) {
+	// -U: only this user's app counts (another account's Claude, left
+	// running under fast user switching, is not ours to quit).
+	err := exec.Command("/usr/bin/pgrep", "-U", strconv.Itoa(os.Getuid()), "-x", "Claude").Run()
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("check for a running Claude (pgrep): %w", err)
+}
+
+// claudeDesktopLaunchMac starts the app through LaunchServices (so the
+// app, not this terminal, is the responsible process for its privacy
+// prompts). A seam for tests.
+var claudeDesktopLaunchMac = func() error {
+	return exec.Command("/usr/bin/open", "-b", claudeDesktopBundleID).Run()
+}
+
+// claudeDesktopOpenMac refuses while the app runs: the app picks 3P or
+// first-party once, at launch, and `open` on a running app only brings
+// it forward - the configuration would silently not apply.
+func claudeDesktopOpenMac(ch channels) error {
+	running, err := claudeDesktopRunning()
+	if err != nil {
+		return err
+	}
+	if running {
+		return fmt.Errorf("the Claude app is running - quit it first (Claude > Quit, or Cmd-Q), then re-run `kyacode claude-desktop open`: the app chooses gateway mode only at launch")
+	}
+	if err := claudeDesktopLaunchMac(); err != nil {
+		return fmt.Errorf("launch Claude (open -b %s): %w", claudeDesktopBundleID, err)
+	}
+	fmt.Fprintln(ch.stdout, claudeDesktopLaunchedLine())
 	return nil
 }
 

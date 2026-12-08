@@ -3,10 +3,13 @@ package harness
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,38 +153,14 @@ func codexGuiCarrierBuild(ep Endpoint, model string, cat Catalog) (Wire, error) 
 	if held {
 		return Wire{}, fmt.Errorf("a Codex GUI server is already live for %s — close the Codex panel or run 'Developer: Reload Window' in VS Code, then re-run `kyacode launch codex-gui` to apply new wiring", home)
 	}
-	sb, err := sandbox.Named(shim.HomeName)
-	if err != nil {
-		return Wire{}, err
-	}
-	// The engine: the exact binary recorded for the shim AND harvested
-	// from (the certified tuple — one resolution, two consumers). The
-	// hermeticity lives in the test fixtures (a stub codex at the head of
-	// PATH), not in a seam: no test needs to replace the lookup itself.
 	codexPath, ok := findIn("codex", nil)
 	if !ok {
 		return Wire{}, fmt.Errorf("codex engine not found for the GUI home; install it first (see `kyacode status`)")
 	}
-	version := codexVersionProbe(codexPath)
-	catalogPath := ""
-	if entry, ok := codexCatalogEntryHarvestFrom(codexPath, sb.Root()); ok {
-		if body, ok := codexCatalogJSON(cat.Rows(), model, entry); ok {
-			if err := sb.Write("models.json", body); err != nil {
-				return Wire{}, err
-			}
-			catalogPath = filepath.Join(sb.Root(), "models.json")
-		}
-	}
-	pairs, err := codexWiringPairs(ep, model, catalogPath)
+	sb, version, err := writeCodexGuiHome(shim.HomeName, ep, model, cat, codexPath, false)
 	if err != nil {
 		return Wire{}, err
 	}
-	if err := sb.Write("config.toml", []byte(codexConfigToml(pairs))); err != nil {
-		return Wire{}, err
-	}
-	// No auth.json, deliberately: with an env_key provider the
-	// app-server needs no login and no static key (verified with a real
-	// turn); the key rides the shim's spawn-time environment only.
 	if err := shim.SaveRuntimeRecord(codexPath, version); err != nil {
 		return Wire{}, err
 	}
@@ -279,4 +258,131 @@ func codexVersionProbe(codexPath string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// writeCodexGuiHome writes a persistent home's managed layer (the home
+// named name) with the engine at codexPath: the model catalog harvested
+// from that engine and the config.toml wiring. The editor launch writes
+// the codex-gui home with the PATH codex; the macOS desktop writes its
+// own codex-desktop home with the app's bundled engine, in publish mode.
+//
+// Publish mode exists because the desktop's startup probes run without
+// the lease (needsLease) and may read the home while it is rewritten:
+// the catalog goes to a fresh, never-referenced file, and config.toml -
+// the only file naming it - is replaced by one atomic rename. A reader
+// sees the old pair or the new pair, never a mix or a truncated file.
+// The previous catalog stays (a probe that read the old config.toml may
+// still open it); older ones are removed.
+func writeCodexGuiHome(name string, ep Endpoint, model string, cat Catalog, codexPath string, publish bool) (*sandbox.Sandbox, string, error) {
+	sb, err := sandbox.Named(name)
+	if err != nil {
+		return nil, "", err
+	}
+	version := codexVersionProbe(codexPath)
+	catalogName := "models.json"
+	previous := ""
+	if publish {
+		var rnd [6]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return nil, "", err
+		}
+		catalogName = fmt.Sprintf("models-%x.json", rnd)
+		previous = configuredCatalog(filepath.Join(sb.Root(), "config.toml"))
+	}
+	catalogPath := ""
+	if entry, ok := codexCatalogEntryHarvestFrom(codexPath, sb.Root()); ok {
+		if body, ok := codexCatalogJSON(cat.Rows(), model, entry); ok {
+			if err := sb.Write(catalogName, body); err != nil {
+				return nil, "", err
+			}
+			catalogPath = filepath.Join(sb.Root(), catalogName)
+		}
+	}
+	pairs, err := codexWiringPairs(ep, model, catalogPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if !publish {
+		if err := sb.Write("config.toml", []byte(codexConfigToml(pairs))); err != nil {
+			return nil, "", err
+		}
+		return sb, version, nil
+	}
+	if err := sb.Write("config.toml.kyacode-new", []byte(codexConfigToml(pairs))); err != nil {
+		return nil, "", err
+	}
+	if err := os.Rename(filepath.Join(sb.Root(), "config.toml.kyacode-new"), filepath.Join(sb.Root(), "config.toml")); err != nil {
+		return nil, "", err
+	}
+	// Only catalogs this mode publishes (models-<12 hex>.json) are
+	// ever removed; any other file in the home is left alone.
+	old, _ := filepath.Glob(filepath.Join(sb.Root(), "models-*.json"))
+	for _, o := range old {
+		if publishedCatalog.MatchString(filepath.Base(o)) && o != catalogPath && o != previous {
+			_ = os.Remove(o)
+		}
+	}
+	return sb, version, nil
+}
+
+// publishedCatalog is the name shape publish mode gives its catalogs.
+var publishedCatalog = regexp.MustCompile(`^models-[0-9a-f]{12}\.json$`)
+
+// configuredCatalog reads the model_catalog_json path a config.toml
+// names ("" when absent or unreadable).
+func configuredCatalog(configPath string) string {
+	b, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != "model_catalog_json" {
+			continue
+		}
+		if p, err := strconv.Unquote(strings.TrimSpace(v)); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// PrepareCodexDesktopHome builds the macOS desktop app's own gateway
+// home (shim.DesktopHomeName) with the app's bundled engine
+// (enginePath, whose signature the caller has verified; verified is the
+// fingerprint of that check, and the record is refused if the file
+// changed since): the model is checked the way `launch codex-gui` checks
+// it, and the home's lease is HELD across the whole rewrite, so a
+// gateway instance starting meanwhile can neither be rewired under nor
+// race the write (it is refused until the rewrite ends, or the rewrite
+// is refused while it runs). The shim is installed. The editor's
+// codex-gui home, runtime record and enable flag are never touched.
+// Returns the home and the engine's version line.
+func PrepareCodexDesktopHome(ep Endpoint, model, enginePath, verified string) (string, string, error) {
+	if err := codexGuiSpec.CheckModelArg(model); err != nil {
+		return "", "", err
+	}
+	if err := codexGuiSpec.RequiresModelRefusal(model); err != nil {
+		return "", "", err
+	}
+	sb, err := sandbox.Named(shim.DesktopHomeName)
+	if err != nil {
+		return "", "", err
+	}
+	lease, err := sandbox.AcquireLease(sb.Root())
+	if err != nil {
+		return "", "", fmt.Errorf("a gateway desktop instance is running on %s - quit it, then re-run `kyacode desktop on` (%v)", sb.Root(), err)
+	}
+	defer lease.Release()
+	_, version, err := writeCodexGuiHome(shim.DesktopHomeName, ep, model, Resolve(ep, model), enginePath, true)
+	if err != nil {
+		return "", "", err
+	}
+	if err := shim.SaveDesktopEngine(sb.Root(), enginePath, verified); err != nil {
+		return "", "", err
+	}
+	if err := shim.Install(); err != nil {
+		return "", "", err
+	}
+	return sb.Root(), version, nil
 }

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,3 +94,23 @@ func LeaseHeld(home string) (bool, error) {
 	_ = unlockExclusive(f)
 	return false, nil
 }
+
+// LockFile takes the same exclusive, fail-immediately lock on an
+// arbitrary lock file (created 0600 if missing): a cross-process mutex
+// for a read-modify-write that two kyacode processes must never
+// interleave. Release frees it; so does the holder's exit.
+func LockFile(path string) (*Lease, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockExclusive(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%w: %v", ErrLocked, err)
+	}
+	return &Lease{f: f}, nil
+}
+
+// ErrLocked: LockFile found the lock held by another holder (as opposed
+// to failing to open the lock file at all).
+var ErrLocked = errors.New("lock is held")

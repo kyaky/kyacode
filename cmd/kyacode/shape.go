@@ -110,10 +110,12 @@ var shapeTable = []argShape{
 		leak: echoFree, style: exactlyOne, tier: tierFailedCommand,
 	},
 	{
-		// desktop's exactly-one argument is the ACTION (on|off|status|
-		// open); the body owns the action vocabulary and its refusals.
-		name: "desktop", maxArgs: 1, helpFirst: true, noun: "action",
-		leak: echoFree, style: exactlyOne, tier: tierFailedCommand,
+		// desktop's first argument is the ACTION (on|off|status|open);
+		// on macOS `on` takes the MODEL the gateway home is built for
+		// (Windows builds that home with `launch codex-gui` and refuses
+		// it). The body owns both vocabularies and their refusals.
+		name: "desktop", maxArgs: 2, helpFirst: true, noun: "model",
+		leak: echoFree, style: actionOptionalData, tier: tierFailedCommand,
 	},
 	{
 		// claude-desktop's first argument is the ACTION (on|off|status|

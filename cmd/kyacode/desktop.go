@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"kyacode/internal/procctl"
@@ -21,7 +22,17 @@ import (
 )
 
 func cmdDesktop(args []string, ch channels) error {
-	switch args[0] {
+	action, rest := args[0], args[1:]
+	if runtime.GOOS == "darwin" {
+		return cmdDesktopMac(action, rest, ch)
+	}
+	if len(rest) > 0 {
+		if action == "on" {
+			return fmt.Errorf("desktop on takes no model on %s - the gateway home is built by `kyacode launch codex-gui <model>`", runtime.GOOS)
+		}
+		return fmt.Errorf("desktop %s takes no model argument (got %s)", action, strings.Join(rest, " "))
+	}
+	switch action {
 	case "on":
 		return cmdDesktopOn(ch)
 	case "off":
@@ -31,7 +42,7 @@ func cmdDesktop(args []string, ch channels) error {
 	case "open":
 		return cmdDesktopOpen(ch)
 	default:
-		return fmt.Errorf("unknown desktop action %q (want on, off, status or open)", args[0])
+		return fmt.Errorf("unknown desktop action %q (want on, off, status or open)", action)
 	}
 }
 

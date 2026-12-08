@@ -51,6 +51,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -62,6 +63,22 @@ import (
 	"kyacode/internal/procctl"
 	"kyacode/internal/rootdir"
 )
+
+// DesktopHomeName is the macOS desktop app's own gateway home: kept
+// apart from the editor's codex-gui home, because the desktop builds it
+// with the app's bundled engine and a model of its own, and either
+// surface rewriting the other's catalog or config would hand an engine a
+// home generated for another generation.
+const DesktopHomeName = "codex-desktop"
+
+// DesktopHomeDir resolves the macOS desktop gateway home (no creation).
+func DesktopHomeDir() (string, error) {
+	d, err := rootdir.Path()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, DesktopHomeName), nil
+}
 
 // HomeName is the persistent GUI home's fixed name under ~/.kyacode.
 // The sandbox module's orphan sweep can never match it (no pid-random
@@ -175,6 +192,219 @@ func ElectronProfileDirValue() string {
 	return d + string(os.PathSeparator) + "codex-gui-electron"
 }
 
+// The spawn personalities resolveDesktopModeDiag decides between.
+const (
+	desktopModeNone    = iota // no desktop ancestry: the extension path decides
+	desktopModeVanilla        // desktop ancestry without the marker: vanilla passthrough
+	desktopModeGateway        // kyacode-launched desktop instance: gateway wiring
+)
+
+// The macOS desktop route's spawn contract. `kyacode desktop open`
+// launches a separate app instance (`open -n --env ...`) whose
+// environment carries EnvDesktopProfile beside CODEX_CLI_PATH; the app
+// passes its environment to every engine spawn, so the shim reads its
+// mode from that row instead of walking process ancestry (the Windows
+// route's registry delivery reaches the everyday instance too, which is
+// why it needs the walk). The ENGINE never rides the environment: it is
+// the record `desktop on`/`open` write into the desktop home after
+// checking the app's code signature, so nothing a login shell exports
+// can choose the binary that receives the key.
+const EnvDesktopProfile = "KYACODE_DESKTOP_PROFILE"
+
+// MacDesktopEngineSuffix is where a macOS desktop app bundle carries its
+// engine, relative to the .app directory (pinned against ChatGPT.app
+// 26.1201.41126, com.openai.codex).
+const MacDesktopEngineSuffix = "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+
+// desktopEngineRecordName is the desktop home's engine record.
+const desktopEngineRecordName = "desktop-engine.json"
+
+// desktopEngineRecord names the verified engine and fingerprints the
+// file that was verified (device, inode, size, modification and change
+// times): a spawn hands the key over only while the file at the path is
+// still that file, so replacing the engine after `open` verified it
+// (an app update, or anything else) fails the spawn until the next
+// `desktop open` re-verifies. Checking the signature itself takes about
+// a second, too slow for every spawn; the fingerprint is a stat.
+type desktopEngineRecord struct {
+	Engine      string `json:"engine"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// SaveDesktopEngine records the verified engine in the desktop home,
+// atomically (a fresh temp file renamed over the record, so concurrent
+// writers never share a temp path).
+//
+// verified is the fingerprint taken around the signature check
+// (VerifiedEngine); the record is refused when the file at the path is
+// no longer that file, so an update landing between the check and this
+// write is never recorded as verified.
+func SaveDesktopEngine(home, engine, verified string) error {
+	fp, err := engineFingerprint(engine)
+	if err != nil {
+		return err
+	}
+	if verified == "" || fp != verified {
+		return fmt.Errorf("the engine at %s changed after kyacode verified its signature (an app update?) - re-run the command", engine)
+	}
+	body, err := json.Marshal(desktopEngineRecord{Engine: engine, Fingerprint: fp})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(home, desktopEngineRecordName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(body, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(home, desktopEngineRecordName))
+}
+
+// VerifiedEngine runs verify (the signature check) between two
+// fingerprints of the engine and returns the fingerprint only when both
+// match: the verified bytes are the file at the path, not an update that
+// replaced it mid-check.
+func VerifiedEngine(engine string, verify func(string) error) (string, error) {
+	before, err := engineFingerprint(engine)
+	if err != nil {
+		return "", err
+	}
+	if err := verify(engine); err != nil {
+		return "", err
+	}
+	after, err := engineFingerprint(engine)
+	if err != nil {
+		return "", err
+	}
+	if before != after {
+		return "", fmt.Errorf("the engine at %s changed while its signature was checked (an app update?) - re-run the command", engine)
+	}
+	return after, nil
+}
+
+func readDesktopEngine(home string) desktopEngineRecord {
+	b, err := os.ReadFile(filepath.Join(home, desktopEngineRecordName))
+	if err != nil {
+		return desktopEngineRecord{}
+	}
+	var r desktopEngineRecord
+	if json.Unmarshal(b, &r) != nil {
+		return desktopEngineRecord{}
+	}
+	return r
+}
+
+// desktopEnvMode is the macOS mode decision: gateway only on a POSITIVE
+// marker match (the profile row equal to the kyacode electron profile);
+// anything else is the extension path. Platform-neutral so every CI
+// runner pins it.
+func desktopEnvMode(getenv func(string) string, profile string) (int, []string) {
+	got := getenv(EnvDesktopProfile)
+	if profile == "" || got != profile {
+		return desktopModeNone, []string{fmt.Sprintf("decision: none (%s=%q)", EnvDesktopProfile, got)}
+	}
+	return desktopModeGateway, []string{"marker: MATCH"}
+}
+
+// macDesktopTarget is the macOS gateway target: the desktop home and
+// its recorded engine, re-validated at every spawn; a missing or
+// malformed record fails the spawn loudly rather than falling back to
+// another engine.
+func macDesktopTarget() (home, engine string, err error) {
+	home, err = DesktopHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	rec := readDesktopEngine(home)
+	if err := checkMacDesktopEngine(rec.Engine); err != nil {
+		return "", "", fmt.Errorf("gateway desktop spawn without a usable engine: %v", err)
+	}
+	if fp, err := engineFingerprint(rec.Engine); err != nil || rec.Fingerprint == "" || fp != rec.Fingerprint {
+		return "", "", fmt.Errorf("the engine at %s changed since kyacode verified it (an app update?) - quit this gateway instance and run `kyacode desktop open` again", rec.Engine)
+	}
+	return home, rec.Engine, nil
+}
+
+// MacDesktopApps lists the app bundles the macOS route accepts: the
+// system and per-user Applications folders. `desktop open` looks there
+// and the shim re-checks the recorded engine against the same list. A
+// seam for tests.
+var MacDesktopApps = func() []string {
+	out := []string{"/Applications/ChatGPT.app"}
+	if home, err := os.UserHomeDir(); err == nil && path.IsAbs(filepath.ToSlash(home)) {
+		out = append(out, path.Join(filepath.ToSlash(home), "Applications", "ChatGPT.app"))
+	}
+	return out
+}
+
+// macEngineSyntax checks the engine row's macOS path syntax alone: an
+// absolute, clean POSIX path that is exactly one accepted bundle's
+// engine. Pure, so every CI runner pins it whatever its own separator.
+func macEngineSyntax(p string, apps []string) error {
+	if p == "" {
+		return fmt.Errorf("no engine recorded - run `kyacode desktop on <model>` or `kyacode desktop open`")
+	}
+	if !path.IsAbs(p) || path.Clean(p) != p {
+		return fmt.Errorf("engine %q is not a clean absolute path", p)
+	}
+	for _, app := range apps {
+		if p == app+MacDesktopEngineSuffix {
+			return nil
+		}
+	}
+	return fmt.Errorf("engine %q is not the bundled engine of an accepted app (%s)", p, strings.Join(apps, ", "))
+}
+
+// checkMacDesktopEngine is the syntax check plus the file itself: a
+// regular file reached through no symbolic link (the resolved path must
+// be the path), so the key goes only to the engine inside the bundle.
+func checkMacDesktopEngine(p string) error {
+	if err := macEngineSyntax(p, MacDesktopApps()); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return fmt.Errorf("engine: %w", err)
+	}
+	if real != p {
+		return fmt.Errorf("engine %q resolves through a symbolic link to %q", p, real)
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return fmt.Errorf("engine: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("engine %q is not a regular file", p)
+	}
+	return nil
+}
+
+// startupProbeFlags mark the desktop's short startup probes: the app
+// builds its base argv (which carries "app-server") and appends one of
+// these, so the probe is recognised by the flag, never by the absence
+// of "app-server".
+var startupProbeFlags = []string{"--print-startup-config", "--startup-client-info", "--startup-sign-out", "--startup-oauth"}
+
+// needsLease reports whether a desktop gateway spawn is the resident
+// server that must own the home's lease. Only the startup probes skip
+// it: they read the same config and may overlap the live server, and a
+// refusal there would fail the app's startup. Every other spawn keeps
+// the lease, as before.
+func needsLease(argv []string) bool {
+	for _, f := range startupProbeFlags {
+		if hasExactArg(argv, f) {
+			return false
+		}
+	}
+	return true
+}
+
 // hasExactArg reports whether argv carries the bare token (the
 // exec-server detection needs exact matching: a config value or path
 // that merely contains the word must not trip it).
@@ -239,10 +469,7 @@ func Run() int {
 	maybeSpawnDebug(mode, chainLines)
 	switch mode {
 	case desktopModeGateway:
-		if hasExactArg(os.Args[1:], "exec-server") {
-			return fail("cloud environments (exec-server) are unavailable in gateway mode - this desktop session runs on the KYA gateway home")
-		}
-		return runGatewayEngine(fail)
+		return runDesktopGateway(fail, os.Args[1:], desktopGatewayTarget)
 	case desktopModeVanilla:
 		exe, _, err := desktopVanillaRuntime()
 		if err != nil {
@@ -254,6 +481,21 @@ func Run() int {
 		return runChild(exe, os.Args[1:], nil)
 	}
 	return runLegacy(fail, readRuntimeRecord())
+}
+
+// runDesktopGateway is the desktop gateway spawn for the argv the app
+// passed: cloud exec-server spawns are refused, the target (home and
+// engine) is resolved, and the lease is taken unless the argv is a
+// startup probe (needsLease).
+func runDesktopGateway(fail func(string, ...any) int, argv []string, target func() (string, string, error)) int {
+	if hasExactArg(argv, "exec-server") {
+		return fail("cloud environments (exec-server) are unavailable in gateway mode - this desktop session runs on the KYA gateway home")
+	}
+	home, engine, err := target()
+	if err != nil {
+		return fail("%v", err)
+	}
+	return runGatewayEngine(fail, argv, home, engine, needsLease(argv))
 }
 
 // runLegacy is the pre-desktop behavior, kept verbatim: the enable flag
@@ -284,7 +526,11 @@ func runLegacy(fail func(string, ...any) int, rec *runtimeRecord) int {
 		}
 		return runChild(exe, os.Args[1:], nil)
 	}
-	return runGatewayEngine(fail)
+	home, err := HomeDir()
+	if err != nil {
+		return fail("%v", err)
+	}
+	return runGatewayEngine(fail, os.Args[1:], home, "", true)
 }
 
 // runGatewayEngine is the gateway wiring both gateway surfaces share
@@ -292,32 +538,43 @@ func runLegacy(fail func(string, ...any) int, rec *runtimeRecord) int {
 // the persistent home must exist, the token is read fresh at spawn, the
 // lease enforces one live engine per home, and the recorded runtime is
 // the exact binary the launch harvested the catalog with.
-func runGatewayEngine(fail func(string, ...any) int) int {
-	home, err := HomeDir()
-	if err != nil {
-		return fail("%v", err)
-	}
+//
+// home is the gateway home the engine runs on (the editor's and the
+// Windows desktop's codex-gui home, or the macOS desktop's own);
+// engine, when non-empty, replaces the recorded runtime (the macOS
+// desktop instance runs its own bundled engine); lease false skips the
+// one-engine-per-home lease for a startup probe (needsLease).
+func runGatewayEngine(fail func(string, ...any) int, argv []string, home, engine string, lease bool) int {
 	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		if engine != "" {
+			return fail("no desktop gateway home yet — run `kyacode desktop on <model>` first")
+		}
 		return fail("no GUI home yet — run `kyacode launch codex-gui <model>` first")
 	}
 	tok, err := config.Token()
 	if err != nil {
 		return fail("%v", err)
 	}
-	lease, err := sandbox.AcquireLease(home)
-	if err != nil {
-		return fail("%v — close the Codex panel or run 'Developer: Reload Window' in VS Code, then reopen it", err)
+	if lease {
+		l, err := sandbox.AcquireLease(home)
+		if err != nil {
+			return fail("%v — close the Codex panel or run 'Developer: Reload Window' in VS Code, then reopen it", err)
+		}
+		defer l.Release()
 	}
-	defer lease.Release()
-	rec := readRuntimeRecord()
-	if rec == nil || rec.CodexExe == "" || !fileExists(rec.CodexExe) {
-		return fail("no engine recorded in %s — run `kyacode launch codex-gui <model>` once", HomeName)
+	exe := engine
+	if exe == "" {
+		rec := readRuntimeRecord()
+		if rec == nil || rec.CodexExe == "" || !fileExists(rec.CodexExe) {
+			return fail("no engine recorded in %s — run `kyacode launch codex-gui <model>` once", HomeName)
+		}
+		exe = rec.CodexExe
 	}
 	// The wiring rows ride LAST so they outrank any inherited CODEX_HOME
 	// or stale KYA_API_KEY from the editor's environment — the same
 	// last-wins mechanism the launcher's env injection relies on.
 	rows := []string{"CODEX_HOME=" + home, "KYA_API_KEY=" + tok}
-	return runChild(rec.CodexExe, os.Args[1:], rows)
+	return runChild(exe, argv, rows)
 }
 
 // runChild spawns exe with argv, wires stdio straight through, owns the
@@ -464,8 +721,20 @@ func Install() error {
 	if err != nil {
 		return err
 	}
-	tmp := dst + ".new"
-	if err := os.WriteFile(tmp, body, 0o755); err != nil {
+	// A temp file of this call's own: two concurrent installs (two
+	// `desktop open`s) never share a staging path.
+	f, err := os.CreateTemp(d, filepath.Base(dst)+".*.new")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if runtime.GOOS != "windows" {

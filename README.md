@@ -218,7 +218,7 @@ without it.
 | `kyacode status`                                 | key / gateway / harness overview; runs the orphan sweep                                           |
 | `kyacode models`                                 | list gateway models (10s timeout)                                                                 |
 | `kyacode launch <harness> [model] [-- extra args...]` | spawn a harness against the gateway                                                          |
-| `kyacode desktop on\|off\|status\|open`          | wire, unwire, inspect or launch the ChatGPT desktop app on the gateway (experimental)             |
+| `kyacode desktop on [model]\|off\|status\|open`  | wire, unwire, inspect or launch the ChatGPT desktop app on the gateway (experimental; macOS `on` takes a model) |
 | `kyacode claude-desktop on\|off\|status\|open`   | wire, unwire, inspect or launch the Claude desktop app on the gateway (experimental)              |
 | `kyacode claude-desktop-cred`                    | internal: prints the gateway token for the desktop credential helper                              |
 | `kyacode version`                                | print the build's version (tagged releases stamp semver)                                          |
@@ -429,14 +429,55 @@ reasoning chain stays isolated; the helper's writes are not); the desktop
 cloud environments never engage in gateway mode; and the desktop's
 ChatGPT-account features (memory, usage page) are absent there by design.
 
+#### On macOS
+
+The macOS app (ChatGPT.app, bundle id `com.openai.codex`) needs no global
+wiring. Nothing like the registry variable exists there: the app reads
+`CODEX_CLI_PATH` from its own environment, so `kyacode desktop open`
+starts a separate instance (`open -n`) whose environment alone points its
+engine at the shim, on its own profile (`~/.kyacode/codex-gui-electron`)
+and its own gateway home (`~/.kyacode/codex-desktop`, apart from the
+editor's `codex-gui` home). Your everyday ChatGPT instance never sees any of
+it, so there is no vanilla passthrough and nothing to unwind.
+
+```sh
+kyacode desktop on glm-5.3-flash   # build the gateway home for a model
+kyacode desktop open               # launch the gateway instance
+```
+
+- `on <model>` builds the gateway home with the app's own bundled engine
+  (the catalog is harvested by the same engine generation the instance
+  runs), so no editor is needed. Re-run it to change the model; it
+  refuses while the gateway instance runs.
+- `open` reinstalls the shim first (a `kyacode update` never leaves a
+  stale copy behind) and refuses if your login shell exports
+  `CODEX_CLI_PATH` (even as an empty value): the app re-reads the login
+  shell's environment at startup, and that export would take the
+  instance off the shim.
+- The key goes to one binary only: the engine inside ChatGPT.app in
+  `/Applications` or `~/Applications`, which `on` and `open` check is
+  signed by OpenAI and record in the desktop home. The shim reads that
+  record (never the environment) and re-checks the path at each spawn.
+- `status` reports the app, its engine, the shim, the home, whether a
+  gateway instance runs, and a `launchctl setenv CODEX_CLI_PATH` if one is
+  set (kyacode never sets one).
+- `off` has nothing global to undo; quit the gateway instance to stop
+  using the gateway. The desktop home and profile belong to this route
+  alone, so deleting them (with the instance quit) discards only its
+  state.
+
+The gateway instance shows as a second ChatGPT icon in the Dock. It needs
+no ChatGPT sign-in: the shim injects the key into each engine spawn.
+
 ### Claude desktop (experimental)
 
 The Claude Desktop app's Code tab runs on the gateway through the app's
 own third-party-inference (3P) configuration. The mechanism is pure
 configuration: `kyacode claude-desktop on` writes two files under
-`%LOCALAPPDATA%\Claude-3p\configLibrary` (the app's own managed store,
-excluded from MSIX virtualization in the app's manifest) and the app
-reads them at its next launch. Nothing is written to `~/.claude` or to
+`%LOCALAPPDATA%\Claude-3p\configLibrary` on Windows (the app's own
+managed store, excluded from MSIX virtualization in the app's manifest)
+or `~/Library/Application Support/Claude-3p/configLibrary` on macOS, and
+the app reads them at its next launch. Nothing is written to `~/.claude` or to
 the real Claude profile.
 
 The credential never rests in the config: the app invokes this kyacode
@@ -464,7 +505,9 @@ rest of the chat catalog still lists either way, because the picker's
 rows are your choices, not defaults.
 
 `kyacode claude-desktop open` launches the app (quit any running
-instance first: 3P applies at launch); `claude-desktop off` removes the
+instance first: 3P applies at launch; on macOS `open` refuses while
+Claude runs, because bringing a running app forward would silently keep
+it first-party); `claude-desktop off` removes the
 two files and the app returns to its sign-in screen. If the in-app
 configuration window writes its own configuration afterwards, `status`
 reports the takeover and `on` refuses until it is removed.
@@ -475,6 +518,28 @@ claude.ai sign-in is bypassed, chat runs on the gateway models too
 plus Computer Use are unavailable. The gateway models appear in the
 picker with effort up to high; context-window assumptions follow the
 mapped Claude model in this first version.
+
+On macOS the 3P profile is separate from the first-party one
+(`Claude-3p` beside `Claude` in Application Support), so `off` brings
+your claude.ai sign-in back. `status` also flags the two things that can
+veto the configuration there: a claude.ai choice made in the app's own
+chooser (`deploymentMode` "1p", which `open` also reports instead of
+claiming gateway mode), and an MDM-managed preference file under
+`/Library/Managed Preferences`, whose managed settings replace the local
+configuration. kyacode edits the app's `_meta.json` index in place:
+other configurations, an enterprise hybrid pointer and keys it does not
+know all survive `on` and `off`, and a hybrid pointer makes `on` refuse.
+Ownership follows the configuration ids kyacode created (recorded in
+`~/.kyacode/claude-desktop-owned.json`), never the display name, so a
+copy you make in the app and call "kyacode gateway" stays yours. If the
+app saves the index while kyacode is editing it, kyacode writes nothing
+and asks you to re-run. That check cannot see a save the app started
+before kyacode and finishes after it, so do not save in the app's
+configuration window while `claude-desktop on` or `off` runs: the app
+would write back its older index (re-running `on` repairs it).
+Keep the kyacode binary outside `~/Desktop`, `~/Documents` and
+`~/Downloads`: the app runs the credential helper as its own process, and
+macOS privacy protection can block a helper there (`on` warns).
 
 ### 1M context with Claude Code
 

@@ -905,6 +905,19 @@ func TestLaunchStillAcceptsScopedFormOnBareComposers(t *testing.T) {
 	}
 }
 
+// claude3pLibrary is where the child writes the configLibrary under the
+// hermetic env: the LOCALAPPDATA root on Windows, the temp HOME's
+// Application Support on macOS, its ~/.config elsewhere.
+func claude3pLibrary(e cliEnv, local string) string {
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(local, "Claude-3p", "configLibrary")
+	case "darwin":
+		return filepath.Join(e.home, "Library", "Application Support", "Claude-3p", "configLibrary")
+	}
+	return filepath.Join(e.home, ".config", "Claude-3p", "configLibrary")
+}
+
 // `claude-desktop on` takes an optional model that becomes the first
 // configured row (the app defaults to the first row it accepts); the rest
 // of the chat catalog still lists. The drive runs against a loopback
@@ -915,12 +928,12 @@ func TestClaudeDesktopOnPinsTheChosenDefaultModel(t *testing.T) {
 	gateway := gatewaytest.Models(t, "sk-test-123456", []string{"glm-5.3-flash", "qwen3.8-27b", "bge-m3"})
 	local := t.TempDir()
 	e := newCLIEnv(t, gateway.URL).withToken("sk-test-123456")
-	e.env = append(e.env, "LOCALAPPDATA="+local)
+	e.env = append(e.env, "LOCALAPPDATA="+local, "XDG_CONFIG_HOME=")
 	out, exit := e.run(t, "claude-desktop", "on", "qwen3.8-27b")
 	if exit != 0 {
 		t.Fatalf("claude-desktop on failed: %s", out)
 	}
-	dir := filepath.Join(local, "Claude-3p", "configLibrary")
+	dir := claude3pLibrary(e, local)
 	metaRaw, err := os.ReadFile(filepath.Join(dir, "_meta.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -990,7 +1003,7 @@ func TestClaudeDesktopOnPublishesClaudeAliases(t *testing.T) {
 		})
 	local := t.TempDir()
 	e := newCLIEnv(t, gateway.URL).withToken("sk-test-123456")
-	e.env = append(e.env, "LOCALAPPDATA="+local)
+	e.env = append(e.env, "LOCALAPPDATA="+local, "XDG_CONFIG_HOME=")
 
 	type row struct {
 		Name          string `json:"name"`
@@ -998,7 +1011,7 @@ func TestClaudeDesktopOnPublishesClaudeAliases(t *testing.T) {
 	}
 	read := func() []row {
 		t.Helper()
-		dir := filepath.Join(local, "Claude-3p", "configLibrary")
+		dir := claude3pLibrary(e, local)
 		metaRaw, err := os.ReadFile(filepath.Join(dir, "_meta.json"))
 		if err != nil {
 			t.Fatal(err)

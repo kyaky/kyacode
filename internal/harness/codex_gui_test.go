@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -147,4 +148,138 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return b
+}
+
+// TestPrepareCodexDesktopHomeHarvestsFromTheBundledEngine pins the macOS
+// desktop home: its own codex-desktop dir; the catalog harvested from
+// the EXACT engine passed in, under the lease (a second acquire during
+// the harvest fails); a fresh catalog file published by config.toml's
+// atomic replacement, the previous catalog kept and older ones gone;
+// the engine recorded for the shim; no key; and the editor's codex-gui
+// home and enable flag untouched. A held lease refuses the rewrite.
+func TestPrepareCodexDesktopHomeHarvestsFromTheBundledEngine(t *testing.T) {
+	withHome(t)
+	var harvestedFrom []string
+	var leaseFreeDuringHarvest []bool
+	prev := codexCatalogEntryHarvestFrom
+	codexCatalogEntryHarvestFrom = func(engine, home string) (map[string]any, bool) {
+		harvestedFrom = append(harvestedFrom, engine)
+		if l, err := sandbox.AcquireLease(home); err == nil {
+			l.Release()
+			leaseFreeDuringHarvest = append(leaseFreeDuringHarvest, true)
+		} else {
+			leaseFreeDuringHarvest = append(leaseFreeDuringHarvest, false)
+		}
+		return map[string]any{
+			"slug": "harvested", "display_name": "Harvested", "visibility": "list", "priority": 1.0,
+			"shell_type":     "unified_exec",
+			"model_messages": map[string]any{"instructions_template": "You are the bundled engine's template."},
+		}, true
+	}
+	t.Cleanup(func() { codexCatalogEntryHarvestFrom = prev })
+	engine := filepath.Join(t.TempDir(), "ChatGPT.app", "codex")
+	if err := os.MkdirAll(filepath.Dir(engine), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(engine, []byte("engine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ep := Endpoint{BaseURL: "https://127.0.0.1:1", Token: "sk-test-12345"}
+	verified, err := shim.VerifiedEngine(engine, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	catalogOf := func(home string) string {
+		t.Helper()
+		cfg := string(mustRead(t, filepath.Join(home, "config.toml")))
+		for _, line := range strings.Split(cfg, "\n") {
+			if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "model_catalog_json" {
+				p, err := strconv.Unquote(strings.TrimSpace(v))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+		}
+		t.Fatalf("config.toml names no catalog:\n%s", cfg)
+		return ""
+	}
+
+	home, _, err := PrepareCodexDesktopHome(ep, "m1", engine, verified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(home) != shim.DesktopHomeName {
+		t.Fatalf("home = %s, want the %q dir", home, shim.DesktopHomeName)
+	}
+	if len(harvestedFrom) != 1 || harvestedFrom[0] != engine {
+		t.Fatalf("harvested from %v, want exactly the bundled engine %s", harvestedFrom, engine)
+	}
+	if leaseFreeDuringHarvest[0] {
+		t.Fatal("the lease was free during the rewrite")
+	}
+	first := catalogOf(home)
+	if filepath.Dir(first) != home || !strings.HasPrefix(filepath.Base(first), "models-") {
+		t.Fatalf("catalog %s is not a fresh file in the home", first)
+	}
+	catalog := string(mustRead(t, first))
+	if !strings.Contains(catalog, "You are the bundled engine's template.") || !strings.Contains(catalog, `"m1"`) {
+		t.Fatalf("catalog does not carry the harvested entry for m1:\n%s", catalog)
+	}
+	cfg := string(mustRead(t, filepath.Join(home, "config.toml")))
+	if !strings.Contains(cfg, `model = "m1"`) || strings.Contains(cfg+catalog, "sk-test-12345") {
+		t.Fatalf("config.toml:\n%s", cfg)
+	}
+	var rec struct{ Engine, Fingerprint string }
+	if err := json.Unmarshal(mustRead(t, filepath.Join(home, "desktop-engine.json")), &rec); err != nil || rec.Engine != engine || rec.Fingerprint == "" {
+		t.Fatalf("engine record = %+v, %v", rec, err)
+	}
+
+	// Two more rewrites: the newest and the previous catalog stay, the
+	// first goes; a file kyacode did not publish stays; no temp file is
+	// left.
+	userFile := filepath.Join(home, "models-backup.json")
+	if err := os.WriteFile(userFile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := PrepareCodexDesktopHome(ep, "m2", engine, verified); err != nil {
+		t.Fatal(err)
+	}
+	second := catalogOf(home)
+	if _, _, err := PrepareCodexDesktopHome(ep, "m3", engine, verified); err != nil {
+		t.Fatal(err)
+	}
+	third := catalogOf(home)
+	if second == first || third == second {
+		t.Fatal("a rewrite reused the catalog file name")
+	}
+	for p, want := range map[string]bool{first: false, second: true, third: true, userFile: true} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s present=%v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "config.toml.kyacode-new")); !os.IsNotExist(err) {
+		t.Error("the staged config.toml was left behind")
+	}
+
+	editor, _ := shim.HomeDir()
+	if _, err := os.Stat(editor); !os.IsNotExist(err) {
+		t.Fatalf("the editor's codex-gui home was touched (%v)", err)
+	}
+	if p, _ := shim.EnableFlagPath(); func() bool { _, err := os.Stat(p); return err == nil }() {
+		t.Fatal("the editor enable flag was set")
+	}
+
+	held, err := sandbox.AcquireLease(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if _, _, err := PrepareCodexDesktopHome(ep, "m4", engine, verified); err == nil || !strings.Contains(err.Error(), "running") {
+		t.Fatalf("rewrite under a held lease: %v", err)
+	}
+	if strings.Contains(string(mustRead(t, filepath.Join(home, "config.toml"))), `"m4"`) {
+		t.Fatal("the refused rewrite still changed config.toml")
+	}
 }

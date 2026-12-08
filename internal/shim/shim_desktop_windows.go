@@ -29,11 +29,6 @@ import (
 // PROCESS_BASIC_INFORMATION's InheritedFromUniqueProcessId field, the
 // image name from QueryFullProcessImageNameW, and the command line from
 // the ancestor's PEB.
-const (
-	desktopModeNone     = iota // no desktop ancestry: the extension path decides
-	desktopModeVanilla         // desktop ancestry without the marker: vanilla passthrough
-	desktopModeGateway         // kyacode-launched desktop instance: gateway wiring
-)
 
 // desktopHostExe is the desktop app's process image name (lowercased).
 const desktopHostExe = "chatgpt.exe"
@@ -308,4 +303,12 @@ func desktopVanillaRuntime() (string, bool, error) {
 		fmt.Fprintf(os.Stderr, "kyacode shim: WARNING %d desktop runtime candidates under %s; using the newest (%s) - verify the desktop behaves\n", len(found), bin, newest)
 		return newest, true, nil
 	}
+}
+
+// desktopGatewayTarget: the gateway instance runs on the codex-gui home
+// with the recorded runtime (the engine `launch codex-gui` harvested the
+// catalog with).
+func desktopGatewayTarget() (home, engine string, err error) {
+	home, err = HomeDir()
+	return home, "", err
 }

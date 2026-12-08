@@ -136,9 +136,11 @@ Usage:
   kyacode status            Key / gateway / harness overview
   kyacode models            List gateway models (direct, `+gateway.RequestTimeout.String()+` timeout)
   kyacode launch <harness> [model] [-- extra args...]
-  kyacode desktop on|off|status|open
+  kyacode desktop on [model]|off|status|open
                              Wire, unwire, inspect or launch the ChatGPT
-                             desktop app on the gateway (experimental)
+                             desktop app on the gateway (experimental);
+                             on macOS, on takes the model the gateway
+                             home is built for
   kyacode claude-desktop on [model]|off|status|open
                              Wire, unwire, inspect or launch the Claude
                              desktop app on the gateway (experimental);
