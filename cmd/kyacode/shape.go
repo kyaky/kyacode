@@ -117,8 +117,8 @@ var shapeTable = []argShape{
 	},
 	{
 		// claude-desktop's first argument is the ACTION (on|off|status|
-		// open); `on` takes at most one optional MODEL that pins the
-		// picker's default. The body owns both vocabularies and their
+		// open); `on` takes at most one optional MODEL that leads the
+		// configured rows. The body owns both vocabularies and their
 		// refusals (an unknown action, or a model beside off/status/open).
 		name: "claude-desktop", maxArgs: 2, helpFirst: true, noun: "model",
 		leak: echoFree, style: actionOptionalData, tier: tierFailedCommand,

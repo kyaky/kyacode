@@ -16,10 +16,10 @@
 // (base, token) reaches this module from exactly two construction sites:
 // the launch path composes it through harness.Endpoint.Base() (the
 // declared endpoint), doctor composes it from its scalar boundary inside
-// Run. New callers must go through Base.Models/Base.Probe — never build
-// their own keyed http.Client; the module owns the one timeout, the two
-// read budgets (the whole-catalog budget for the list fetch, the bounded
-// budget for probes), and the one header shape.
+// Run. New callers must go through Base.Models/Base.AnthropicModels/
+// Base.Probe — never build their own keyed http.Client; the module owns
+// the one timeout, the two read budgets (the whole-catalog budget for the
+// list fetch, the bounded budget for probes), and the one header shape.
 package gateway
 
 import (
@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -171,6 +172,8 @@ func (b Base) Models() ([]string, error) {
 		// the doctor models row reports verbatim) — bounded at the source.
 		return nil, fmt.Errorf("gateway %d: %s", status, CutBody(string(raw)))
 	}
+	// Only id is decoded: a gateway's extension fields (whatever their
+	// type) never fail the OpenAI catalog every harness reads.
 	var payload struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -186,6 +189,108 @@ func (b Base) Models() ([]string, error) {
 		}
 	}
 	sort.Strings(out)
+	return out, nil
+}
+
+// CatalogEntry is one row of the Anthropic-shaped catalog. ServedModel is
+// set only on a Claude alias: a Claude-named second door the gateway opens
+// to one of its own models (the gateway's Anthropic-shaped listing names
+// the model behind the alias as served_model); a real model's row leaves
+// it empty.
+type CatalogEntry struct {
+	ID          string
+	ServedModel string
+}
+
+// AnthropicVersion is the anthropic-version header value the Anthropic-
+// shaped catalog fetch sends (the same value doctor's messages probes
+// carry).
+const AnthropicVersion = "2023-06-01"
+
+// anthropicCatalogPages bounds the pages AnthropicModels follows: a
+// listing that keeps answering has_more is a broken gateway, not a
+// catalog, and must not hang `on`.
+const anthropicCatalogPages = 50
+
+// AnthropicModels fetches the catalog in the Anthropic shape: the same
+// GET {V1Base}/models, keyed the same way, plus the anthropic-version
+// header that selects the Anthropic listing on a gateway serving both
+// shapes. Only that listing carries Claude aliases, so it is the catalog
+// for the clients that speak the Anthropic wire and validate model names
+// (Claude Desktop). The Anthropic listing is paged: while a page says
+// has_more, the next page is requested with after_id = the page's last_id
+// (else its last row's id), up to anthropicCatalogPages pages and within
+// the one whole-catalog byte budget, so an alias on a later page is never
+// missed; a cursor seen before is a stalled listing, not a next page. A gateway that ignores the header
+// answers with its one OpenAI list, which parses the same (ids, no
+// served_model, no has_more). served_model is honored only as a string;
+// any other type is an unknown extension and ignored. Rows are sorted by
+// id, empty and repeated ids dropped; the error taxonomy is Models'.
+func (b Base) AnthropicModels() ([]CatalogEntry, error) {
+	extra := map[string]string{"anthropic-version": AnthropicVersion}
+	base := V1Base(b.URL) + "/models"
+	seen := map[string]bool{}
+	cursors := map[string]bool{}
+	var out []CatalogEntry
+	after := ""
+	// The whole-catalog budget spans every page: paging must not turn the
+	// one 1 MiB cap into a per-page cap.
+	remaining := int64(modelsBodyLimit)
+	for page := 0; ; page++ {
+		if page == anthropicCatalogPages {
+			return nil, fmt.Errorf("parse /v1/models: the listing still has_more after %d pages", anthropicCatalogPages)
+		}
+		u := base
+		if after != "" {
+			u += "?after_id=" + url.QueryEscape(after)
+		}
+		status, raw, err := b.exchange(http.MethodGet, u, "", extra, remaining+1)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("gateway %d: %s", status, CutBody(string(raw)))
+		}
+		if int64(len(raw)) > remaining {
+			return nil, fmt.Errorf("parse /v1/models: the listing exceeds the %d-byte catalog budget", modelsBodyLimit)
+		}
+		remaining -= int64(len(raw))
+		var payload struct {
+			Data []struct {
+				ID          string          `json:"id"`
+				ServedModel json.RawMessage `json:"served_model"`
+			} `json:"data"`
+			HasMore bool   `json:"has_more"`
+			LastID  string `json:"last_id"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, fmt.Errorf("parse /v1/models: %w", err)
+		}
+		for _, m := range payload.Data {
+			if m.ID == "" || seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+			var served string
+			if len(m.ServedModel) > 0 && json.Unmarshal(m.ServedModel, &served) != nil {
+				served = ""
+			}
+			out = append(out, CatalogEntry{ID: m.ID, ServedModel: strings.TrimSpace(served)})
+		}
+		if !payload.HasMore {
+			break
+		}
+		next := payload.LastID
+		if next == "" && len(payload.Data) > 0 {
+			next = payload.Data[len(payload.Data)-1].ID
+		}
+		if next == "" || cursors[next] {
+			return nil, fmt.Errorf("parse /v1/models: the listing says has_more but gives no new last_id to continue after")
+		}
+		cursors[next] = true
+		after = next
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 

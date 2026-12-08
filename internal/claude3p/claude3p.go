@@ -92,9 +92,20 @@ type metaEntry struct {
 // non-Claude ids otherwise lose; maxEffort lifts the default 'low' cap
 // that would otherwise gut the reasoning tiers.
 type modelEntry struct {
-	Name      string `json:"name"`
-	BehavesAs string `json:"behavesAs,omitempty"`
-	MaxEffort string `json:"maxEffort,omitempty"`
+	Name          string `json:"name"`
+	LabelOverride string `json:"labelOverride,omitempty"`
+	BehavesAs     string `json:"behavesAs,omitempty"`
+	MaxEffort     string `json:"maxEffort,omitempty"`
+}
+
+// Model is one picker row kyacode publishes. Name is the id the app sends
+// on the wire (and the one its name check judges: a Claude alias when the
+// gateway lists one); Label, when set, is what the picker shows instead
+// (the app's labelOverride, "Display name"), so an alias row reads as the
+// real model behind it.
+type Model struct {
+	Name  string
+	Label string
 }
 
 // config is the flat v1 configuration body: the managed-configuration
@@ -117,12 +128,12 @@ type config struct {
 var HelperArgs = []string{"claude-desktop-cred"}
 
 // Build renders the two files kyacode writes: the _meta.json body and
-// the <id>.json configuration body. models are the gateway's chat model
-// ids in display order (the first entry becomes the picker's default);
+// the <id>.json configuration body. models are the picker rows in display
+// order (the app defaults to the first entry it accepts);
 // baseURL is the gateway base WITHOUT /v1 (the app maps it to
 // ANTHROPIC_BASE_URL and appends /v1/messages itself); helperPath is the
 // absolute path of the kyacode binary acting as the credential helper.
-func Build(models []string, baseURL, helperPath string) (metaBody []byte, id string, cfgBody []byte, err error) {
+func Build(models []Model, baseURL, helperPath string) (metaBody []byte, id string, cfgBody []byte, err error) {
 	if baseURL == "" {
 		return nil, "", nil, fmt.Errorf("empty gateway base URL")
 	}
@@ -138,11 +149,15 @@ func Build(models []string, baseURL, helperPath string) (metaBody []byte, id str
 	}
 	entries := make([]modelEntry, 0, len(models))
 	for _, m := range models {
-		m = strings.TrimSpace(m)
-		if m == "" {
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
 			continue
 		}
-		entries = append(entries, modelEntry{Name: m, BehavesAs: "claude-sonnet-5", MaxEffort: "high"})
+		label := strings.TrimSpace(m.Label)
+		if label == name {
+			label = ""
+		}
+		entries = append(entries, modelEntry{Name: name, LabelOverride: label, BehavesAs: "claude-sonnet-5", MaxEffort: "high"})
 	}
 	if len(entries) == 0 {
 		return nil, "", nil, fmt.Errorf("no usable gateway models to publish")
@@ -243,7 +258,7 @@ var ErrForeign = errors.New("configLibrary holds a non-kyacode configuration")
 // a BOM is reported to break the app's JSON parse), then _meta.json so
 // the loader's single-file read always sees a complete pair. Refuses
 // when a foreign configuration is applied.
-func Apply(models []string, baseURL, helperPath string) (string, error) {
+func Apply(models []Model, baseURL, helperPath string) (string, error) {
 	state, applied, err := ReadState()
 	if err != nil {
 		return "", err

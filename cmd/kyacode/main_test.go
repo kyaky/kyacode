@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -707,8 +708,8 @@ func TestLaunchStillAcceptsScopedFormOnBareComposers(t *testing.T) {
 	}
 }
 
-// `claude-desktop on` takes an optional model that pins the picker's
-// default (the config's first entry) to the operator's choice; the rest
+// `claude-desktop on` takes an optional model that becomes the first
+// configured row (the app defaults to the first row it accepts); the rest
 // of the chat catalog still lists. The drive runs against a loopback
 // gateway double (a bare KYA_GATEWAY would resolve to the real
 // production gateway) and a LOCALAPPDATA temp root, then reads back the
@@ -754,8 +755,11 @@ func TestClaudeDesktopOnPinsTheChosenDefaultModel(t *testing.T) {
 	if cfg.InferenceModels[1].Name != "glm-5.3-flash" {
 		t.Errorf("second entry = %q, want the remaining chat id in gateway order", cfg.InferenceModels[1].Name)
 	}
-	if !strings.Contains(out, "picker default: qwen3.8-27b") {
+	if !strings.Contains(out, "first configured row: qwen3.8-27b") {
 		t.Errorf("stdout %q must name the pinned default", out)
+	}
+	if !strings.Contains(out, "lists no Claude aliases") {
+		t.Errorf("stdout %q must warn that the gateway lists no Claude aliases", out)
 	}
 
 	// An id the fetched chat list does not serve is refused - a default
@@ -764,8 +768,106 @@ func TestClaudeDesktopOnPinsTheChosenDefaultModel(t *testing.T) {
 	if exit != 1 {
 		t.Errorf("unknown-model on exit = %d (out %q), want 1", exit, out)
 	}
-	if !strings.Contains(out, "does not serve") {
-		t.Errorf("refusal must name the unserved id, got: %q", out)
+	if !strings.Contains(out, `no Desktop picker row matches "not-a-model"`) {
+		t.Errorf("refusal must name the unmatched id, got: %q", out)
+	}
+}
+
+// On a gateway that lists Claude aliases, `claude-desktop on` publishes
+// the aliases (the ids the app's name check accepts) labelled with the
+// real model behind each, drops the real ids an alias already serves,
+// keeps the chat filter on the real model, and pins the default by
+// either the alias or the real model name.
+func TestClaudeDesktopOnPublishesClaudeAliases(t *testing.T) {
+	// The fixture makes every ordering observable: sorted by alias id,
+	// "anthropic/claude-a" would precede "anthropic/claude-z", the
+	// reverse of the real-model order the picker must use; the embedding
+	// alias carries no bge- fragment of its own, so only its served model
+	// can filter it.
+	gateway := gatewaytest.ClaudeAliasGateway(t, "sk-test-123456",
+		[]string{"glm-5.3-flash", "qwen3.8-27b", "bge-m3", "mistral-x"},
+		[]gatewaytest.Alias{
+			{ID: "anthropic/claude-a", ServedModel: "qwen3.8-27b"},
+			{ID: "anthropic/claude-z", ServedModel: "glm-5.3-flash"},
+			{ID: "anthropic/claude-vector", ServedModel: "bge-m3"},
+		})
+	local := t.TempDir()
+	e := newCLIEnv(t, gateway.URL).withToken("sk-test-123456")
+	e.env = append(e.env, "LOCALAPPDATA="+local)
+
+	type row struct {
+		Name          string `json:"name"`
+		LabelOverride string `json:"labelOverride"`
+	}
+	read := func() []row {
+		t.Helper()
+		dir := filepath.Join(local, "Claude-3p", "configLibrary")
+		metaRaw, err := os.ReadFile(filepath.Join(dir, "_meta.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			AppliedID string `json:"appliedId"`
+		}
+		if err := json.Unmarshal(metaRaw, &meta); err != nil {
+			t.Fatal(err)
+		}
+		cfgRaw, err := os.ReadFile(filepath.Join(dir, meta.AppliedID+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			InferenceModels []row `json:"inferenceModels"`
+		}
+		if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg.InferenceModels
+	}
+
+	out, exit := e.run(t, "claude-desktop", "on")
+	if exit != 0 {
+		t.Fatalf("claude-desktop on failed: %s", out)
+	}
+	want := []row{
+		{Name: "anthropic/claude-z", LabelOverride: "glm-5.3-flash"},
+		{Name: "mistral-x"},
+		{Name: "anthropic/claude-a", LabelOverride: "qwen3.8-27b"},
+	}
+	if got := read(); !slices.Equal(got, want) {
+		t.Fatalf("inferenceModels = %+v, want %+v (aliased reals dropped, unaliased chat id kept, embedding alias filtered by its served model, sorted by real model)", got, want)
+	}
+	if !strings.Contains(out, "claude aliases: 2 rows use the gateway's Claude alias as the model id; 1 rows keep their own id") {
+		t.Errorf("stdout %q must report the mixed alias/bare rows", out)
+	}
+	if !strings.Contains(out, "first configured row: anthropic/claude-z (glm-5.3-flash)") {
+		t.Errorf("stdout %q must name the first row and the model behind it", out)
+	}
+
+	// Pin by the real model behind an alias: the alias row moves first.
+	out, exit = e.run(t, "claude-desktop", "on", "qwen3.8-27b")
+	if exit != 0 {
+		t.Fatalf("pin by real model failed: %s", out)
+	}
+	if got := read(); len(got) != 3 || got[0].Name != "anthropic/claude-a" || got[1].Name != "anthropic/claude-z" {
+		t.Errorf("pin by real model: rows = %+v, want the qwen alias first, the rest in order", got)
+	}
+
+	// Pin by alias id, naming a row that is not first by default.
+	out, exit = e.run(t, "claude-desktop", "on", "anthropic/claude-a")
+	if exit != 0 {
+		t.Fatalf("pin by alias failed: %s", out)
+	}
+	if got := read(); len(got) != 3 || got[0].Name != "anthropic/claude-a" {
+		t.Errorf("pin by alias: rows = %+v, want the qwen alias first", got)
+	}
+
+	// Neither the filtered embedding model nor its alias can be pinned.
+	for _, m := range []string{"bge-m3", "anthropic/claude-vector"} {
+		out, exit = e.run(t, "claude-desktop", "on", m)
+		if exit != 1 || !strings.Contains(out, "no Desktop picker row matches") {
+			t.Errorf("pin of filtered %s: exit %d out %q, want the no-row refusal", m, exit, out)
+		}
 	}
 }
 

@@ -136,6 +136,184 @@ func TestModelsTaxonomy(t *testing.T) {
 	})
 }
 
+// TestAnthropicModelsCarriesServedModel pins the Anthropic-shaped
+// catalog: the same keyed GET /v1/models plus exactly the
+// anthropic-version header (the listing selector on a two-shape gateway),
+// rows sorted by id with served_model carried for alias rows and empty
+// for real rows, and Models' taxonomy unchanged (a non-200 is the same
+// sentence). Models itself must NOT send the header: the OpenAI listing
+// is the one every harness catalog reads.
+func TestAnthropicModelsCarriesServedModel(t *testing.T) {
+	var mu sync.Mutex
+	var gotAuth, gotVersion, gotPath string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotVersion = r.Header.Get("anthropic-version")
+		gotPath = r.URL.Path
+		mu.Unlock()
+		if r.Header.Get("anthropic-version") == "" {
+			w.Write([]byte(`{"object":"list","data":[{"id":"glm-5.3-flash"}]}`))
+			return
+		}
+		w.Write([]byte(`{"data":[` +
+			`{"type":"model","id":"glm-5.3-flash","display_name":"glm-5.3-flash"},` +
+			`{"type":"model","id":"anthropic/claude-rts-5.3-flash","display_name":"glm-5.3-flash","served_model":"glm-5.3-flash"},` +
+			`{"type":"model","id":""}` +
+			`],"has_more":false}`))
+	}))
+	t.Cleanup(s.Close)
+
+	rows, err := Base{URL: s.URL, Token: "sk-t"}.AnthropicModels()
+	if err != nil {
+		t.Fatalf("AnthropicModels: %v", err)
+	}
+	mu.Lock()
+	if gotAuth != "Bearer sk-t" || gotVersion != AnthropicVersion || gotPath != "/v1/models" {
+		t.Errorf("request = auth %q version %q path %q, want the Bearer shape plus anthropic-version on /v1/models", gotAuth, gotVersion, gotPath)
+	}
+	mu.Unlock()
+	want := []CatalogEntry{
+		{ID: "anthropic/claude-rts-5.3-flash", ServedModel: "glm-5.3-flash"},
+		{ID: "glm-5.3-flash"},
+	}
+	if len(rows) != len(want) || rows[0] != want[0] || rows[1] != want[1] {
+		t.Fatalf("rows = %+v, want %+v (sorted, empty id dropped, served_model only on the alias)", rows, want)
+	}
+
+	ids, err := Base{URL: s.URL, Token: "sk-t"}.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if gotVersion != "" {
+		t.Errorf("Models sent anthropic-version %q, want no header (the OpenAI listing)", gotVersion)
+	}
+	mu.Unlock()
+	if len(ids) != 1 || ids[0] != "glm-5.3-flash" {
+		t.Errorf("Models ids = %v, want the OpenAI listing", ids)
+	}
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		w.Write([]byte(`{"error":"budget"}`))
+	}))
+	t.Cleanup(bad.Close)
+	if _, err := (Base{URL: bad.URL, Token: "sk-t"}).AnthropicModels(); err == nil || !strings.Contains(err.Error(), `gateway 402: {"error":"budget"}`) {
+		t.Fatalf("err = %v, want Models' non-200 sentence", err)
+	}
+}
+
+// TestAnthropicModelsFollowsPages pins the paged Anthropic listing: an
+// alias on a later page is found by following has_more with after_id =
+// last_id; a page that says has_more without a new last_id is an error,
+// never a loop.
+func TestAnthropicModelsFollowsPages(t *testing.T) {
+	var mu sync.Mutex
+	var afters []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		afters = append(afters, r.URL.Query().Get("after_id"))
+		mu.Unlock()
+		switch r.URL.Query().Get("after_id") {
+		case "":
+			w.Write([]byte(`{"data":[{"id":"qwen3.8-27b"},{"id":"glm-5.3-flash"}],"has_more":true,"first_id":"qwen3.8-27b","last_id":"glm-5.3-flash"}`))
+		case "glm-5.3-flash":
+			w.Write([]byte(`{"data":[{"id":"anthropic/claude-rts-5.3-flash","served_model":"glm-5.3-flash"},{"id":"glm-5.3-flash"}],"has_more":false}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(s.Close)
+	rows, err := Base{URL: s.URL, Token: "sk-t"}.AnthropicModels()
+	if err != nil {
+		t.Fatalf("AnthropicModels: %v", err)
+	}
+	want := []CatalogEntry{
+		{ID: "anthropic/claude-rts-5.3-flash", ServedModel: "glm-5.3-flash"},
+		{ID: "glm-5.3-flash"},
+		{ID: "qwen3.8-27b"},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %+v, want %+v (both pages, the repeated id once)", rows, want)
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Fatalf("rows = %+v, want %+v", rows, want)
+		}
+	}
+	mu.Lock()
+	if len(afters) != 2 || afters[0] != "" || afters[1] != "glm-5.3-flash" {
+		t.Errorf("after_id sequence = %q, want [\"\" \"glm-5.3-flash\"]", afters)
+	}
+	mu.Unlock()
+
+	stall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":[],"has_more":true}`))
+	}))
+	t.Cleanup(stall.Close)
+	if _, err := (Base{URL: stall.URL, Token: "sk-t"}).AnthropicModels(); err == nil || !strings.Contains(err.Error(), "has_more") {
+		t.Fatalf("err = %v, want the stalled-pagination refusal", err)
+	}
+
+	// A cursor cycle A -> B -> A is stalled too: refused on the repeat,
+	// not after the page cap.
+	var cycleHits int
+	cycle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cycleHits++
+		mu.Unlock()
+		if r.URL.Query().Get("after_id") == "a" {
+			w.Write([]byte(`{"data":[{"id":"b"}],"has_more":true,"last_id":"b"}`))
+			return
+		}
+		w.Write([]byte(`{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}`))
+	}))
+	t.Cleanup(cycle.Close)
+	if _, err := (Base{URL: cycle.URL, Token: "sk-t"}).AnthropicModels(); err == nil || !strings.Contains(err.Error(), "has_more") {
+		t.Fatalf("err = %v, want the stalled-pagination refusal on a cursor cycle", err)
+	}
+	mu.Lock()
+	if cycleHits != 3 {
+		t.Errorf("cycle requests = %d, want 3 (the repeat cursor stops the walk)", cycleHits)
+	}
+	mu.Unlock()
+
+	// The 1 MiB catalog budget spans pages: two pages that each fit but
+	// together exceed it are refused.
+	pad := strings.Repeat("x", 700<<10)
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after_id") == "" {
+			w.Write([]byte(`{"data":[{"id":"p1","pad":"` + pad + `"}],"has_more":true,"last_id":"p1"}`))
+			return
+		}
+		w.Write([]byte(`{"data":[{"id":"p2","pad":"` + pad + `"}],"has_more":false}`))
+	}))
+	t.Cleanup(big.Close)
+	if _, err := (Base{URL: big.URL, Token: "sk-t"}).AnthropicModels(); err == nil || !strings.Contains(err.Error(), "catalog budget") {
+		t.Fatalf("err = %v, want the whole-catalog budget refusal", err)
+	}
+}
+
+// TestCatalogExtensionFieldsNeverFailTheParse pins extension tolerance: a
+// gateway's served_model of an unexpected type fails neither listing.
+// Models decodes ids only (the OpenAI catalog every harness reads must not
+// tighten); AnthropicModels honors served_model only as a string.
+func TestCatalogExtensionFieldsNeverFailTheParse(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"list","data":[{"id":"m","served_model":["m"]},{"id":"n","served_model":7}]}`))
+	}))
+	t.Cleanup(s.Close)
+	ids, err := Base{URL: s.URL, Token: "sk-t"}.Models()
+	if err != nil || len(ids) != 2 || ids[0] != "m" || ids[1] != "n" {
+		t.Fatalf("Models = %v, %v; want [m n] with the extension ignored", ids, err)
+	}
+	rows, err := Base{URL: s.URL, Token: "sk-t"}.AnthropicModels()
+	if err != nil || len(rows) != 2 || rows[0] != (CatalogEntry{ID: "m"}) || rows[1] != (CatalogEntry{ID: "n"}) {
+		t.Fatalf("AnthropicModels = %+v, %v; want ids with no served_model", rows, err)
+	}
+}
+
 // TestModelsRefusesRedirectTyped pins the typed refusal: the 3xx comes
 // back as an errors.As-able *ErrRefusedRedirect (status and Location
 // carried), the message is the ONE explanation sentence, a bare redirect

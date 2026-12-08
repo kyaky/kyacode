@@ -132,8 +132,9 @@ Usage:
   kyacode claude-desktop on [model]|off|status|open
                              Wire, unwire, inspect or launch the Claude
                              desktop app on the gateway (experimental);
-                             on takes an optional model that pins the
-                             picker's default (the first entry)
+                             on takes an optional model (alias or real
+                             name) that leads the configured rows; the
+                             app's default is the first row it accepts
   kyacode claude-desktop-cred
                              Internal: print the gateway token for the
                              desktop credential helper (the app invokes it)

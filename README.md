@@ -155,7 +155,9 @@ The gateway key comes with your gateway deployment; kyacode itself does not
 issue keys.
 
 Model ids are gateway-specific: run `kyacode models` to list yours. Note
-that `kyacode models` lists every id the gateway serves, including
+that `kyacode models` lists every id in the gateway's OpenAI-shaped list
+(Claude aliases, which only its Anthropic-shaped list carries, are not
+among them), including
 embedding, rerank and speech families no harness can chat with. Only the
 codex catalog filters those out (a name heuristic; the model you pass
 explicitly is never overridden); the other catalog carriers list every
@@ -414,11 +416,24 @@ binary as its credential helper, and `kyacode claude-desktop-cred`
 prints the token from `~/.kyacode/token` at call time, so `kyacode
 auth` and `kyacode unauth` take effect on the helper's next call.
 
-The picker's default is the list's first entry. Pass an optional model
-to `on` to pin it to your choice: `kyacode claude-desktop on <model>`.
-Without it the default is the alphabetically first chat id the gateway
-serves. The rest of the chat catalog still lists either way, because the
-picker's rows are your choices, not defaults.
+The app only accepts gateway model ids that look like Anthropic models,
+so an id such as `glm-5.3-flash` or `qwen3.8-27b` is refused. `on` reads
+the gateway's Anthropic-shaped model list: when the gateway lists Claude
+aliases (entries carrying `served_model`, e.g.
+`anthropic/claude-rts-5.3-flash` serving `glm-5.3-flash`), each aliased
+model's row sends the alias and shows the real model as its label, and a
+real id that an alias already serves is left out. Chat ids without an
+alias keep their own id; the app hides any of those that do not look
+like Anthropic models, and `on` says how many rows are in that position
+(a gateway without aliases publishes its chat ids as before).
+
+The app's default is the first configured row it accepts. Pass an
+optional model to `on` to put that row first: `kyacode claude-desktop on
+<model>`, naming either the alias or the real model behind it (a row the
+app hides cannot become its default, so pin an alias row). Without it the
+first row is the alphabetically first chat model the gateway serves. The
+rest of the chat catalog still lists either way, because the picker's
+rows are your choices, not defaults.
 
 `kyacode claude-desktop open` launches the app (quit any running
 instance first: 3P applies at launch); `claude-desktop off` removes the

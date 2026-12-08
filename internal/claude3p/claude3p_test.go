@@ -41,7 +41,7 @@ func TestUUIDv4Shape(t *testing.T) {
 // cap, and the chat-tab keep-alive.
 func TestBuildPinsTheHelperWiring(t *testing.T) {
 	metaBody, id, cfgBody, err := Build(
-		[]string{"glm-5.3-flash", "qwen3.8-27b"},
+		[]Model{{Name: "glm-5.3-flash"}, {Name: "qwen3.8-27b"}},
 		"https://inf.kyaky.ai", `C:\Programs\kyacode\kyacode.exe`)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +83,9 @@ func TestBuildPinsTheHelperWiring(t *testing.T) {
 	if first["name"] != "glm-5.3-flash" || first["behavesAs"] != "claude-sonnet-5" || first["maxEffort"] != "high" {
 		t.Errorf("first model entry = %v", first)
 	}
+	if _, has := first["labelOverride"]; has {
+		t.Errorf("an unlabelled row must carry no labelOverride, got %v", first)
+	}
 	if cfg["chatTabEnabled"] != true {
 		t.Error("chatTabEnabled must keep the Chat tab alive in 3P mode")
 	}
@@ -99,6 +102,40 @@ func TestBuildPinsTheHelperWiring(t *testing.T) {
 	}
 }
 
+// TestBuildLabelsAliasRows pins the alias row shape: the alias is the
+// wire name (the one the app's name check judges) and the real model
+// behind it rides labelOverride, the app's "Display name". A label equal
+// to the name is redundant and omitted; blank names are skipped.
+func TestBuildLabelsAliasRows(t *testing.T) {
+	_, _, cfgBody, err := Build([]Model{
+		{Name: "anthropic/claude-rts-5.3-flash", Label: "glm-5.3-flash"},
+		{Name: "claude-sonnet-5", Label: "claude-sonnet-5"},
+		{Name: "  ", Label: "ghost"},
+	}, "https://g.example", `C:\k\kyacode.exe`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		InferenceModels []map[string]any `json:"inferenceModels"`
+	}
+	if err := json.Unmarshal(cfgBody, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.InferenceModels) != 2 {
+		t.Fatalf("inferenceModels = %v, want the two non-blank rows", cfg.InferenceModels)
+	}
+	alias := cfg.InferenceModels[0]
+	if alias["name"] != "anthropic/claude-rts-5.3-flash" || alias["labelOverride"] != "glm-5.3-flash" {
+		t.Errorf("alias row = %v, want the alias as name and the served model as labelOverride", alias)
+	}
+	if alias["behavesAs"] != "claude-sonnet-5" || alias["maxEffort"] != "high" {
+		t.Errorf("alias row = %v, want the same behavesAs/maxEffort as any row", alias)
+	}
+	if _, has := cfg.InferenceModels[1]["labelOverride"]; has {
+		t.Errorf("a label equal to the name must be omitted, got %v", cfg.InferenceModels[1])
+	}
+}
+
 // TestApplyRemoveOwnershipLifecycle walks the ownership doctrine end to
 // end on a temp root: apply over absent, re-apply without orphans,
 // foreign-refusal on apply and remove, and the unapplied-entry removal
@@ -106,7 +143,7 @@ func TestBuildPinsTheHelperWiring(t *testing.T) {
 func TestApplyRemoveOwnershipLifecycle(t *testing.T) {
 	dir := withTempRoot(t)
 
-	id, err := Apply([]string{"m1"}, "https://g.example", "C:\\k\\kyacode.exe")
+	id, err := Apply([]Model{{Name: "m1"}}, "https://g.example", "C:\\k\\kyacode.exe")
 	if err != nil {
 		t.Fatalf("apply over absent: %v", err)
 	}
@@ -119,7 +156,7 @@ func TestApplyRemoveOwnershipLifecycle(t *testing.T) {
 	}
 
 	// Re-apply: a fresh id, the old entry file gone.
-	id2, err := Apply([]string{"m1", "m2"}, "https://g.example", "C:\\k\\kyacode.exe")
+	id2, err := Apply([]Model{{Name: "m1"}, {Name: "m2"}}, "https://g.example", "C:\\k\\kyacode.exe")
 	if err != nil {
 		t.Fatalf("re-apply: %v", err)
 	}
@@ -145,7 +182,7 @@ func TestApplyRemoveOwnershipLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "_meta.json"), append(body, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Apply([]string{"m1"}, "https://g.example", "C:\\k\\kyacode.exe"); err == nil || !strings.Contains(err.Error(), "not kyacode's") {
+	if _, err := Apply([]Model{{Name: "m1"}}, "https://g.example", "C:\\k\\kyacode.exe"); err == nil || !strings.Contains(err.Error(), "not kyacode's") {
 		t.Fatalf("apply over foreign = %v, want the foreign refusal", err)
 	}
 	if err := Remove(); err != nil {
@@ -171,7 +208,7 @@ func TestApplyRemoveOwnershipLifecycle(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "_meta.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Apply([]string{"m1"}, "https://g.example", "C:\\k\\kyacode.exe"); err != nil {
+	if _, err := Apply([]Model{{Name: "m1"}}, "https://g.example", "C:\\k\\kyacode.exe"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Remove(); err != nil {

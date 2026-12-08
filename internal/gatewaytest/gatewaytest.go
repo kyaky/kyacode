@@ -59,6 +59,46 @@ func Models(t *testing.T, wantToken string, ids []string) *httptest.Server {
 	})
 }
 
+// Alias is one Claude alias a ClaudeAliasGateway lists: the alias id and
+// the model it serves.
+type Alias struct {
+	ID          string
+	ServedModel string
+}
+
+// ClaudeAliasGateway serves GET /v1/models the way a gateway with Claude
+// aliases does: the OpenAI listing (no anthropic-version header) carries
+// the real ids only; the Anthropic listing (the header present) carries
+// the real ids first, then one entry per alias with served_model naming
+// the model behind it. Bearer is asserted under the same discipline as
+// Models; other paths 404.
+func ClaudeAliasGateway(t *testing.T, wantToken string, ids []string, aliases []Alias) *httptest.Server {
+	t.Helper()
+	return Raw(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+wantToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("anthropic-version") == "" {
+			modelsList(w, ids)
+			return
+		}
+		data := make([]map[string]string, 0, len(ids)+len(aliases))
+		for _, id := range ids {
+			data = append(data, map[string]string{"type": "model", "id": id, "display_name": id})
+		}
+		for _, a := range aliases {
+			data = append(data, map[string]string{"type": "model", "id": a.ID, "display_name": a.ServedModel, "served_model": a.ServedModel})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "has_more": false})
+	})
+}
+
 // The byte-exact bodies of the 2026-09-14 operator report — one
 // declaration so the unit seam and the CLI seam cannot drift apart (the
 // whole reason this package exists).
