@@ -118,6 +118,10 @@ _Avoid_: download server, CDN, mirror, origin (bare)
 The kyaky.ai-side ingestion of one release's assets (scripts/sync-kyacode.mjs there, runnable locally and via that repo's sync-kyacode workflow): anonymous download with an authenticated gh fallback, every sidecar verified BEFORE anything is placed, exact-set check in both directions, flat + v<tag>/ placement, pin dirs pruned to the newest five, then a commit and push; a local push triggers the existing Pages deploy, while the sync-kyacode workflow explicitly dispatches it because GITHUB_TOKEN pushes do not trigger workflows. A re-sync of the same tag is idempotent.
 _Avoid_: publish (the maintainer-run ssh placement this replaced), deploy (bare), release upload
 
+**Version marker**:
+The asset source's `latest` file: one line, the tag the flat tree was placed from, written by Sync in the same placement as the flat binaries (and refused when that run would prune the tag's pin dir). `kyacode update` reads it, then downloads from that tag's pin dir.
+_Avoid_: version endpoint, update manifest, latest.json
+
 **Installer**:
 The script a user's shell or PowerShell executes to fetch, verify and place the binary — POSIX and Windows forms of one contract. It runs non-interactive by construction (it executes under a piped curl), never elevates privileges, and treats a failed verification as a refused install.
 _Avoid_: setup wizard, installer package

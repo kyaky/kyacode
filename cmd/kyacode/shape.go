@@ -157,6 +157,10 @@ var shapeTable = []argShape{
 		name: "version", maxArgs: 0,
 		leak: echoFree, style: noArgs, tier: tierFailedCommand,
 	},
+	{
+		name: "update", maxArgs: 0,
+		leak: echoFree, style: noArgs, tier: tierFailedCommand,
+	},
 }
 
 func init() {

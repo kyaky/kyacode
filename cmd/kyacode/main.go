@@ -18,6 +18,7 @@ import (
 	"kyacode/internal/gateway"
 	"kyacode/internal/harness"
 	"kyacode/internal/ladder"
+	"kyacode/internal/selfupdate"
 	"kyacode/internal/shim"
 )
 
@@ -65,6 +66,7 @@ func main() {
 	// limitation for SIGKILL remains.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	commandCtx = ctx
 	h := ladder.NewHandoff()
 	exit := ladder.Run(ctx, stop, func() error { return run(os.Args[1:], h, ch) }, h, nil)
 	if exit.Fail != nil {
@@ -72,6 +74,12 @@ func main() {
 	}
 	os.Exit(exit.Code)
 }
+
+// commandCtx is the process's interrupt context (main's single signal
+// subscription), for command bodies whose network work should stop on
+// the first interrupt (update's downloads). In-process callers that never
+// go through main see a background context.
+var commandCtx = context.Background()
 
 func run(args []string, h *ladder.Handoff, ch channels) error {
 	// Every dispatched subcommand runs through its declared arg-shape
@@ -106,6 +114,8 @@ func run(args []string, h *ladder.Handoff, ch channels) error {
 		usage(ch.stdout)
 	case "version":
 		err = runShape("version", args[1:], ch, func(_ []string, ch channels) error { return cmdVersion(ch) })
+	case "update":
+		err = runShape("update", args[1:], ch, func(_ []string, ch channels) error { return cmdUpdate(ch) })
 	default:
 		fmt.Fprintf(ch.stderr, "unknown command %q\n\n", args[0])
 		usage(ch.stdout)
@@ -139,6 +149,7 @@ Usage:
                              Internal: print the gateway token for the
                              desktop credential helper (the app invokes it)
   kyacode version           Print the build's version
+  kyacode update            Update to the latest published release (checksum-verified)
   kyacode help              Show this usage (-h / --help)
 
 Harnesses: `+strings.Join(harness.Names(), ", ")+`
@@ -148,6 +159,7 @@ Harnesses: `+strings.Join(harness.Names(), ", ")+`
 Environment:
   `+config.EnvGateway+`            Override gateway base URL
   `+config.EnvGatewayInsecure+`   Non-empty value allows plaintext http:// (loopback hosts only)
+  `+selfupdate.EnvAssetSource+`   Override the asset source update reads (https://, or http:// to loopback)
 `)
 }
 

@@ -111,9 +111,35 @@ script and the pipeline still exits 0 with nothing installed is covered in
 
 ### Updating
 
-Re-run the same one-liner: it overwrites the installed binary in place, and
-the `latest` assets in the dist directory are always the newest build. A
-pinned `KYA_VERSION` install is equally repeatable.
+```bash
+kyacode update
+```
+
+`update` reads the version marker (`https://kyaky.ai/kyacode/latest`)
+and, when it names a release newer than the running build, downloads that
+release's binary for your platform and its `.sha256` sidecar from the
+release's own directory, verifies the checksum, checks that the new binary
+runs and reports the expected version, then swaps it in place of the
+running one (the real file behind a symlinked install). A failed download,
+checksum or version check leaves the installed binary as it was, and two
+updates of the same install never run at once. The new binary keeps the
+old one's permission bits, owner and group; access-control entries set on
+the file itself are not carried over (the same as re-running the
+installer). A build from source (`v0.0.0-dev`) cannot update itself;
+install a release first.
+
+On Windows a running `kyacode.exe` cannot be overwritten, so `update`
+renames it to `kyacode.exe.kyacode-update-old`, moves the new binary in,
+and puts the old one back if that fails; the next `update` deletes the
+renamed copy. If the process is killed between those two renames, or
+both the placement and the restore fail (the error says so), `kyacode.exe`
+is missing: rename `kyacode.exe.kyacode-update-old` back to `kyacode.exe`,
+or rerun the installer. Close other running kyacode instances before
+updating if Windows reports the file in use.
+
+Re-running the install one-liner also works: it overwrites the installed
+binary in place, and the `latest` assets in the dist directory are always
+the newest build. A pinned `KYA_VERSION` install is equally repeatable.
 
 ### Removing kyacode
 
@@ -196,6 +222,7 @@ without it.
 | `kyacode claude-desktop on\|off\|status\|open`   | wire, unwire, inspect or launch the Claude desktop app on the gateway (experimental)              |
 | `kyacode claude-desktop-cred`                    | internal: prints the gateway token for the desktop credential helper                              |
 | `kyacode version`                                | print the build's version (tagged releases stamp semver)                                          |
+| `kyacode update`                                 | update to the latest published release (checksum-verified, swapped in place)                      |
 | `kyacode help`                                   | usage (`-h` / `--help`)                                                                           |
 
 Extra args after `--` are passed through verbatim to the harness:
@@ -257,6 +284,7 @@ exports into harness sandboxes, is covered under [Harness wiring](#harness-wirin
 |------------------------|-----------------------------------------------------------------------|
 | `KYA_GATEWAY`          | override the gateway base URL (wins over config.json)                 |
 | `KYA_GATEWAY_INSECURE` | a value with non-whitespace content allows plaintext `http://` to loopback hosts only     |
+| `KYACODE_ASSET_SOURCE` | the asset source `kyacode update` reads instead of `https://kyaky.ai/kyacode` (`https://`, or `http://` to a loopback host; no credentials) |
 
 ## Harness wiring
 

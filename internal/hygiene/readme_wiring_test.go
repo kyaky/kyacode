@@ -9,6 +9,7 @@ import (
 	"kyacode/internal/config"
 	"kyacode/internal/gateway"
 	"kyacode/internal/harness"
+	"kyacode/internal/selfupdate"
 )
 
 // The README's wiring prose rides the registry, not a hand-maintained
@@ -310,6 +311,15 @@ func TestReadmeEnvTableRendersTheOwnedNames(t *testing.T) {
 	line = readmeLine(t, "loopback hosts only")
 	if !strings.Contains(line, "`"+config.EnvGatewayInsecure+"`") {
 		t.Errorf("README env row %q must name the owned constant config.EnvGatewayInsecure (%q)", line, config.EnvGatewayInsecure)
+	}
+	line = readmeLine(t, "the asset source `kyacode update` reads instead of")
+	if !strings.Contains(line, "`"+selfupdate.EnvAssetSource+"`") || !strings.Contains(line, "`"+selfupdate.AssetSource+"`") {
+		t.Errorf("README env row %q must name selfupdate.EnvAssetSource (%q) and the default selfupdate.AssetSource (%q)", line, selfupdate.EnvAssetSource, selfupdate.AssetSource)
+	}
+	// The Updating section's marker URL renders from the owned source.
+	line = readmeLine(t, "`update` reads the version marker")
+	if !strings.Contains(line, "`"+selfupdate.AssetSource+"/latest`") {
+		t.Errorf("README Updating line %q must name the version marker %s/latest", line, selfupdate.AssetSource)
 	}
 }
 

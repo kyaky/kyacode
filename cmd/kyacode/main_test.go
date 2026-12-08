@@ -2,6 +2,8 @@ package main_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -514,6 +517,200 @@ func TestVersionCommandPrintsTheStampedVersion(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "built from source") {
 		t.Errorf("a stamped build must not print the source-build hint: %q", stdout.String())
+	}
+}
+
+// stampedBuild builds this command with Version stamped to tag.
+func stampedBuild(t *testing.T, dir, tag string) string {
+	t.Helper()
+	out := filepath.Join(dir, "kyacode")
+	if os.PathSeparator == '\\' {
+		out += ".exe"
+	}
+	if b, err := exec.Command("go", "build", "-ldflags", "-X main.Version="+tag, "-o", out, ".").CombinedOutput(); err != nil {
+		t.Fatalf("stamped build %s: %v\n%s", tag, err, b)
+	}
+	return out
+}
+
+// `kyacode update` end to end against a loopback distribution origin: a
+// v0.2.2 release build reads the v0.2.3 marker, fetches the v0.2.3 binary
+// from the pin dir, verifies its sidecar, and swaps itself; the swapped
+// file then reports v0.2.3. A second run is up to date, and a tampered
+// sidecar refuses without touching the installed binary.
+func TestUpdateSwapsInTheVerifiedRelease(t *testing.T) {
+	newBin, err := os.ReadFile(stampedBuild(t, t.TempDir(), "v0.2.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := stampedBuild(t, t.TempDir(), "v0.2.2")
+	asset := "kyacode-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		asset += ".exe"
+	}
+	sum := sha256.Sum256(newBin)
+	sidecar := hex.EncodeToString(sum[:]) + "  " + asset + "\n"
+	var tamper atomic.Bool
+	origin := gatewaytest.Raw(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/kyacode/latest":
+			w.Write([]byte("v0.2.3\n"))
+		case "/kyacode/v0.2.3/" + asset:
+			w.Write(newBin)
+		case "/kyacode/v0.2.3/" + asset + ".sha256":
+			if tamper.Load() {
+				w.Write([]byte(strings.Repeat("0", 64) + "  " + asset + "\n"))
+				return
+			}
+			w.Write([]byte(sidecar))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	env := append(newCLIEnv(t, "").env, "KYACODE_ASSET_SOURCE="+origin.URL+"/kyacode")
+	run := func(bin string, args ...string) (string, int) {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		exit := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			exit = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("run %v: %v", args, err)
+		}
+		return string(out), exit
+	}
+
+	// Tampered sidecar first: refused, the installed binary untouched.
+	tamper.Store(true)
+	out, exit := run(installed, "update")
+	if exit != 1 || !strings.Contains(out, "checksum mismatch") {
+		t.Fatalf("tampered update: exit %d out %q, want the checksum refusal", exit, out)
+	}
+	if v, _ := run(installed, "version"); !strings.Contains(v, "kyacode v0.2.2") {
+		t.Fatalf("after a refused update the binary reports %q, want v0.2.2", v)
+	}
+
+	tamper.Store(false)
+	out, exit = run(installed, "update")
+	if exit != 0 {
+		t.Fatalf("update failed: exit %d out %q", exit, out)
+	}
+	for _, want := range []string{"current version: v0.2.2", "new version available: v0.2.3", "from v0.2.2 to v0.2.3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("update output %q misses %q", out, want)
+		}
+	}
+	if v, _ := run(installed, "version"); !strings.Contains(v, "kyacode v0.2.3") {
+		t.Fatalf("after update the binary reports %q, want v0.2.3", v)
+	}
+	out, exit = run(installed, "update")
+	if exit != 0 || !strings.Contains(out, "kyacode is up to date (v0.2.3)") {
+		t.Errorf("second update: exit %d out %q, want up to date", exit, out)
+	}
+	// Nothing but the binary is left beside it: no staged copy, no lock,
+	// and (on windows, after this second run) no moved-aside binary.
+	entries, err := os.ReadDir(filepath.Dir(installed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("install dir after two updates = %v, want the binary alone", names)
+	}
+}
+
+// A symlinked install (a link on PATH to the real binary) updates the
+// real file and keeps the link a link.
+func TestUpdateThroughASymlinkUpdatesTheRealFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinked installs are a POSIX layout")
+	}
+	newBin, err := os.ReadFile(stampedBuild(t, t.TempDir(), "v0.2.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := stampedBuild(t, t.TempDir(), "v0.2.2")
+	link := filepath.Join(t.TempDir(), "kyacode")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	asset := "kyacode-" + runtime.GOOS + "-" + runtime.GOARCH
+	sum := sha256.Sum256(newBin)
+	origin := gatewaytest.Raw(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/kyacode/latest":
+			w.Write([]byte("v0.2.3\n"))
+		case "/kyacode/v0.2.3/" + asset:
+			w.Write(newBin)
+		case "/kyacode/v0.2.3/" + asset + ".sha256":
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + asset + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	cmd := exec.Command(link, "update")
+	cmd.Env = append(newCLIEnv(t, "").env, "KYACODE_ASSET_SOURCE="+origin.URL+"/kyacode")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("update through the link: %v\n%s", err, out)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link is no longer a symlink: %v %v", fi, err)
+	}
+	if dest, _ := os.Readlink(link); dest != real {
+		t.Errorf("link now points at %q, want %q", dest, real)
+	}
+	if b, _ := os.ReadFile(real); string(b) != string(newBin) {
+		t.Error("the real file behind the link was not updated")
+	}
+}
+
+// A build newer than the version marker (a release ahead of Sync) is a
+// no-op that exits 0 after reading only the marker.
+func TestUpdateAheadOfThePublishedReleaseIsANoOp(t *testing.T) {
+	installed := stampedBuild(t, t.TempDir(), "v0.2.4")
+	var mu sync.Mutex
+	var paths []string
+	origin := gatewaytest.Raw(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/kyacode/latest" {
+			w.Write([]byte("v0.2.3\n"))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	cmd := exec.Command(installed, "update")
+	cmd.Env = append(newCLIEnv(t, "").env, "KYACODE_ASSET_SOURCE="+origin.URL+"/kyacode")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "newer than the published v0.2.3") {
+		t.Fatalf("ahead update: %v out %q, want the no-op sentence and exit 0", err, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 1 || paths[0] != "/kyacode/latest" {
+		t.Errorf("requests = %v, want the marker only", paths)
+	}
+}
+
+// A source build has no release stamp to compare: update refuses with the
+// installer line and never reaches the network.
+func TestUpdateRefusesASourceBuild(t *testing.T) {
+	var hits atomic.Int32
+	origin := gatewaytest.Raw(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	e := newCLIEnv(t, "")
+	e.env = append(e.env, "KYACODE_ASSET_SOURCE="+origin.URL)
+	out, exit := e.run(t, "update")
+	if exit != 1 || !strings.Contains(out, "source build") || !strings.Contains(out, "install.sh") {
+		t.Errorf("source-build update: exit %d out %q, want the refusal with the installer line", exit, out)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("a source-build update made %d requests, want none", hits.Load())
 	}
 }
 
