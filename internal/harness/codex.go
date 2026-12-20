@@ -217,11 +217,14 @@ func codexRuntimeArgs(pairs []configPair) []string {
 
 // validateTOMLString rejects strings that would break out of a
 // double-quoted TOML basic string: CR/LF (line injection into config.toml),
-// NUL, and double quotes (key injection). Tab is legal in TOML strings and
-// is not rejected.
+// NUL, double quotes (key injection), and control characters that Go's %q
+// would render with escapes TOML does not define (\a, \v, \xNN). Tab is
+// legal in TOML strings and is not rejected.
 func validateTOMLString(s string) (string, error) {
-	if strings.ContainsAny(s, "\r\n\x00\"") {
-		return "", fmt.Errorf("contains CR/LF/NUL/quote")
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '"' || r == 0x7f || (r < 0x20 && r != '\t') {
+			return "", fmt.Errorf("contains a character that cannot ride a double-quoted TOML string (control/CR/LF/quote)")
+		}
 	}
 	return s, nil
 }

@@ -81,25 +81,33 @@ func swap[T any](t *testing.T, p *T, v T) {
 	t.Cleanup(func() { *p = prev })
 }
 
-// TestDesktopMacOnBuildsTheHomeWithoutAnEditor pins `codex-desktop on <model>`
-// on macOS: the model is required, the home is written with the model
-// pin, the shim is installed, and neither the editor's runtime record
-// nor its enable flag is touched.
+// TestDesktopMacOnBuildsTheHomeWithoutAnEditor pins `codex-desktop on
+// [model]` on macOS: without a model the first chat gateway model is
+// pinned; with one, the home is written with that pin; the shim is
+// installed, and neither the editor's runtime record nor its enable flag
+// is touched.
 func TestDesktopMacOnBuildsTheHomeWithoutAnEditor(t *testing.T) {
 	f := newMacDesktopFixture(t)
 	var out bytes.Buffer
 	ch := channels{stdout: &out, stderr: &out}
-	if err := cmdDesktopMac("on", nil, ch); err == nil || !strings.Contains(err.Error(), "needs a model") {
-		t.Fatalf("on without a model: %v", err)
+	if err := cmdDesktopMac("on", nil, ch); err != nil {
+		t.Fatalf("on without a model: %v\n%s", err, out.String())
 	}
-	if err := cmdDesktopMac("on", []string{"  "}, ch); err == nil {
-		t.Fatal("a blank model was accepted")
+	home := filepath.Join(f.home, ".kyacode", shim.DesktopHomeName)
+	cfg, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfg), `"glm-5.3-flash"`) {
+		t.Errorf("config.toml does not pin the default first chat model:\n%s", cfg)
+	}
+	if err := cmdDesktopMac("on", []string{"  "}, ch); err == nil || !strings.Contains(err.Error(), "empty <model>") {
+		t.Fatalf("a blank model was accepted: %v", err)
 	}
 	if err := cmdDesktopMac("on", []string{"qwen3.8-27b"}, ch); err != nil {
 		t.Fatalf("on: %v\n%s", err, out.String())
 	}
-	home := filepath.Join(f.home, ".kyacode", shim.DesktopHomeName)
-	cfg, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	cfg, err = os.ReadFile(filepath.Join(home, "config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +140,7 @@ func TestDesktopMacOpenLaunchesAnIsolatedInstance(t *testing.T) {
 	f := newMacDesktopFixture(t)
 	var out bytes.Buffer
 	ch := channels{stdout: &out, stderr: &out}
-	if err := cmdDesktopMac("open", nil, ch); err == nil || !strings.Contains(err.Error(), "kyacode codex-desktop on <model>") {
+	if err := cmdDesktopMac("open", nil, ch); err == nil || !strings.Contains(err.Error(), "kyacode codex-desktop on") {
 		t.Fatalf("open without a home: %v", err)
 	}
 	if err := cmdDesktopMac("on", []string{"glm-5.3-flash"}, ch); err != nil {
@@ -217,6 +225,51 @@ func TestDesktopMacOpenLaunchesAnIsolatedInstance(t *testing.T) {
 	}
 	if len(f.launched) != 3 {
 		t.Fatalf("launches = %d, want 3", len(f.launched))
+	}
+}
+
+// TestDesktopMacOpenRefusesAStaleGateway pins the shared drift guard on
+// the macOS route: a home built for one gateway is refused by open after
+// the configured gateway changes, and status names the rebuild command.
+func TestDesktopMacOpenRefusesAStaleGateway(t *testing.T) {
+	f := newMacDesktopFixture(t)
+	var out bytes.Buffer
+	ch := channels{stdout: &out, stderr: &out}
+	if err := cmdDesktopMac("on", []string{"glm-5.3-flash"}, ch); err != nil {
+		t.Fatal(err)
+	}
+	gw2 := gatewaytest.Models(t, "sk-test-123456", []string{"glm-5.3-flash", "qwen3.8-27b"})
+	t.Setenv("KYA_GATEWAY", gw2.URL)
+	if err := cmdDesktopMac("open", nil, ch); err == nil || !strings.Contains(err.Error(), "was built for") || !strings.Contains(err.Error(), "kyacode codex-desktop on") {
+		t.Fatalf("open on a stale home: %v", err)
+	}
+	if len(f.launched) != 0 {
+		t.Fatal("a stale home launched")
+	}
+	out.Reset()
+	if err := cmdDesktopMac("status", nil, ch); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "gateway:  STALE") {
+		t.Errorf("status does not flag the stale home:\n%s", out.String())
+	}
+	// Rebuilding with the new gateway and reopening is the documented
+	// recovery path.
+	if err := cmdDesktopMac("on", []string{"qwen3.8-27b"}, ch); err != nil {
+		t.Fatalf("rebuild on the new gateway: %v", err)
+	}
+	out.Reset()
+	if err := cmdDesktopMac("status", nil, ch); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "gateway:  current") {
+		t.Errorf("status after rebuild:\n%s", out.String())
+	}
+	if err := cmdDesktopMac("open", nil, ch); err != nil {
+		t.Fatalf("open after rebuild: %v", err)
+	}
+	if len(f.launched) != 1 {
+		t.Fatalf("launches = %d, want 1", len(f.launched))
 	}
 }
 

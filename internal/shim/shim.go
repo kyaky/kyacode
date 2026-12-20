@@ -64,14 +64,15 @@ import (
 	"kyacode/internal/rootdir"
 )
 
-// DesktopHomeName is the macOS desktop app's own gateway home: kept
-// apart from the editor's codex-gui home, because the desktop builds it
-// with the app's bundled engine and a model of its own, and either
-// surface rewriting the other's catalog or config would hand an engine a
-// home generated for another generation.
+// DesktopHomeName is the desktop app's own gateway home on macOS and
+// Windows: kept apart from the editor's codex-gui home, because the
+// desktop builds it with the app's engine (the bundled engine on macOS,
+// the app's managed runtime on Windows) and a model of its own, and
+// either surface rewriting the other's catalog or config would hand an
+// engine a home generated for another generation.
 const DesktopHomeName = "codex-desktop"
 
-// DesktopHomeDir resolves the macOS desktop gateway home (no creation).
+// DesktopHomeDir resolves the desktop gateway home (no creation).
 func DesktopHomeDir() (string, error) {
 	d, err := rootdir.Path()
 	if err != nil {
@@ -245,7 +246,7 @@ func SaveDesktopEngine(home, engine, verified string) error {
 		return err
 	}
 	if verified == "" || fp != verified {
-		return fmt.Errorf("the engine at %s changed after kyacode verified its signature (an app update?) - re-run the command", engine)
+		return fmt.Errorf("the engine at %s changed after kyacode verified it (an app update?) - re-run the command", engine)
 	}
 	body, err := json.Marshal(desktopEngineRecord{Engine: engine, Fingerprint: fp})
 	if err != nil {
@@ -266,10 +267,11 @@ func SaveDesktopEngine(home, engine, verified string) error {
 	return os.Rename(tmp.Name(), filepath.Join(home, desktopEngineRecordName))
 }
 
-// VerifiedEngine runs verify (the signature check) between two
-// fingerprints of the engine and returns the fingerprint only when both
-// match: the verified bytes are the file at the path, not an update that
-// replaced it mid-check.
+// VerifiedEngine runs verify (the code-signature check on macOS; a
+// no-op on Windows, where the path itself is restricted to the app's
+// managed runtime) between two fingerprints of the engine and returns
+// the fingerprint only when both match: the verified bytes are the file
+// at the path, not an update that replaced it mid-check.
 func VerifiedEngine(engine string, verify func(string) error) (string, error) {
 	before, err := engineFingerprint(engine)
 	if err != nil {
@@ -283,7 +285,7 @@ func VerifiedEngine(engine string, verify func(string) error) (string, error) {
 		return "", err
 	}
 	if before != after {
-		return "", fmt.Errorf("the engine at %s changed while its signature was checked (an app update?) - re-run the command", engine)
+		return "", fmt.Errorf("the engine at %s changed while it was being verified (an app update?) - re-run the command", engine)
 	}
 	return after, nil
 }
@@ -348,7 +350,7 @@ var MacDesktopApps = func() []string {
 // engine. Pure, so every CI runner pins it whatever its own separator.
 func macEngineSyntax(p string, apps []string) error {
 	if p == "" {
-		return fmt.Errorf("no engine recorded - run `kyacode codex-desktop on <model>` or `kyacode codex-desktop open`")
+		return fmt.Errorf("no engine recorded - run `kyacode codex-desktop on` or `kyacode codex-desktop open`")
 	}
 	if !path.IsAbs(p) || path.Clean(p) != p {
 		return fmt.Errorf("engine %q is not a clean absolute path", p)
@@ -539,15 +541,15 @@ func runLegacy(fail func(string, ...any) int, rec *runtimeRecord) int {
 // lease enforces one live engine per home, and the recorded runtime is
 // the exact binary the launch harvested the catalog with.
 //
-// home is the gateway home the engine runs on (the editor's and the
-// Windows desktop's codex-gui home, or the macOS desktop's own);
-// engine, when non-empty, replaces the recorded runtime (the macOS
-// desktop instance runs its own bundled engine); lease false skips the
-// one-engine-per-home lease for a startup probe (needsLease).
+// home is the gateway home the engine runs on (the editor's codex-gui
+// home, or the desktop app's own codex-desktop home); engine, when
+// non-empty, replaces the recorded runtime (the desktop instance's
+// engine, recorded and re-validated by the desktop route); lease false
+// skips the one-engine-per-home lease for a startup probe (needsLease).
 func runGatewayEngine(fail func(string, ...any) int, argv []string, home, engine string, lease bool) int {
 	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
 		if engine != "" {
-			return fail("no desktop gateway home yet — run `kyacode codex-desktop on <model>` first")
+			return fail("no desktop gateway home yet - run `kyacode codex-desktop on` first")
 		}
 		return fail("no GUI home yet — run `kyacode launch codex-gui <model>` first")
 	}
@@ -558,7 +560,11 @@ func runGatewayEngine(fail func(string, ...any) int, argv []string, home, engine
 	if lease {
 		l, err := sandbox.AcquireLease(home)
 		if err != nil {
-			return fail("%v — close the Codex panel or run 'Developer: Reload Window' in VS Code, then reopen it", err)
+			hint := "close the Codex panel or run 'Developer: Reload Window' in VS Code, then reopen it"
+			if engine != "" {
+				hint = "quit the gateway desktop instance, then reopen it"
+			}
+			return fail("%v - %s", err, hint)
 		}
 		defer l.Release()
 	}

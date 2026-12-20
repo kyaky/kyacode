@@ -16,9 +16,22 @@ func desktopVanillaRuntime() (string, bool, error) {
 	return "", false, fmt.Errorf("the Codex desktop backend is Windows-only")
 }
 
-// desktopGatewayTarget: the gateway instance runs on the codex-gui home
-// with the recorded runtime (the engine `launch codex-gui` harvested the
-// catalog with).
+// DesktopManagedRuntime is Windows-only: the desktop app's managed
+// runtime (the codex.exe under %LOCALAPPDATA%\OpenAI\Codex\bin) does not
+// exist on other platforms.
+func DesktopManagedRuntime() (string, error) {
+	return "", fmt.Errorf("the Codex desktop app's managed runtime is Windows-only")
+}
+
+// DesktopEngine has no recorded engine outside Windows: the desktop
+// route does not run there.
+func DesktopEngine(home string) (string, error) {
+	return "", fmt.Errorf("the Codex desktop app's engine record is Windows-only")
+}
+
+// desktopGatewayTarget is unreachable on other platforms
+// (resolveDesktopModeDiag always returns none); it keeps the shared Run
+// signature and the editor home's shape.
 func desktopGatewayTarget() (home, engine string, err error) {
 	home, err = HomeDir()
 	return home, "", err

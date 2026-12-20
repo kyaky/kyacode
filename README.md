@@ -218,7 +218,7 @@ without it.
 | `kyacode status`                                 | key / gateway / harness overview; runs the orphan sweep                                           |
 | `kyacode models`                                 | list gateway models (10s timeout)                                                                 |
 | `kyacode launch <harness> [model] [-- extra args...]` | spawn a harness against the gateway                                                          |
-| `kyacode codex-desktop on [model]\|off\|status\|open` | wire, unwire, inspect or launch the Codex (ChatGPT) desktop app on the gateway (experimental; macOS `on` takes a model; named `desktop` before v0.5.0) |
+| `kyacode codex-desktop on [model]\|off\|status\|open` | wire, unwire, inspect or launch the Codex (ChatGPT) desktop app on the gateway (experimental; `on` builds the desktop home and takes an optional model pin; named `desktop` before v0.5.0) |
 | `kyacode claude-desktop on\|off\|status\|open`   | wire, unwire, inspect or launch the Claude desktop app on the gateway (experimental)              |
 | `kyacode claude-desktop-cred`                    | internal: prints the gateway token for the desktop credential helper                              |
 | `kyacode version`                                | print the build's version (tagged releases stamp semver)                                          |
@@ -402,17 +402,43 @@ The ChatGPT desktop app's Codex view can run on the gateway too. The
 mechanism is different from the extension's: MSIX activation rebuilds the
 app's process environment from the registry, so the only channel that
 reaches the host's backend selection is a registry variable,
-`CODEX_CLI_PATH`, pointing at the same engine shim. `kyacode codex-desktop on`
-writes it (refusing to overwrite a foreign value, recording the prior
-state for an exact restore), `kyacode codex-desktop off` unwinds it, and
-`kyacode codex-desktop status` reports every layer.
+`CODEX_CLI_PATH`, pointing at the same engine shim. On Windows `kyacode
+codex-desktop on [model]` builds the desktop app's own gateway home
+(`~/.kyacode/codex-desktop`, apart from the editor's `codex-gui` home)
+from the current gateway and auth, records the app's managed engine
+(`%LOCALAPPDATA%\OpenAI\Codex\bin\<id>\codex.exe`), and writes
+`CODEX_CLI_PATH` (refusing to overwrite a foreign value, recording the
+prior state for an exact restore). `kyacode codex-desktop off` unwinds the
+registry value, and `kyacode codex-desktop status` reports every layer,
+including whether the home's persisted gateway matches the configured one.
+Run `kyacode codex-desktop on` without a model to refresh: it keeps the
+current home's model when the gateway still serves it, otherwise picks the
+first chat model from the gateway list; pass a model to pin one explicitly.
+
+The gateway URL, model and model catalog are baked into the home when
+`on` builds it. After changing the gateway (or to change the model), quit
+any gateway instance and re-run `kyacode codex-desktop on [model]`; `on`
+refuses while a gateway instance holds the home's lease, and `open` refuses
+a home built for a different gateway (and refuses while a gateway desktop
+instance is still running, since Electron would only bring the old process
+forward) instead of routing silently to the old one. Quit the gateway
+window fully, including any tray/background process, before reopening. The
+rebuild replaces the managed keys and the
+`[model_providers.kya]` table and keeps the app's own config.toml
+sections. Homes created before this dedicated desktop home existed (which
+shared the editor's `codex-gui` home) are not reused; quit any gateway
+instance left running by the old route, then run `on` once after
+upgrading. The stale check compares the home with the gateway resolved from
+`~/.kyacode/config.json` plus any `KYA_GATEWAY` override current at `open`
+time, so keep an override set for both `on` and `open` or persist the
+gateway with `kyacode gateway <url>`.
 
 The shim decides at spawn time what a desktop spawn means, by walking its
 ancestor chain:
 
 | spawned by | command line marker | engine behaviour |
 |---|---|---|
-| gateway instance (via `kyacode codex-desktop open`) | the dedicated profile dir (`~/.kyacode/codex-gui-electron`) | gateway wiring: the persistent home, the key from `~/.kyacode/token`, one live engine per home |
+| gateway instance (via `kyacode codex-desktop open`) | the dedicated profile dir (`~/.kyacode/codex-gui-electron`) | gateway wiring: the desktop home (`~/.kyacode/codex-desktop`), the key from `~/.kyacode/token`, one live engine per home |
 | your everyday desktop instance | no marker | vanilla passthrough to the desktop's own managed runtime, environment untouched |
 | (cloud `exec-server` spawns) | gateway instance only | refused with a note: cloud environments are unavailable in gateway mode |
 
@@ -441,19 +467,23 @@ editor's `codex-gui` home). Your everyday ChatGPT instance never sees any of
 it, so there is no vanilla passthrough and nothing to unwind.
 
 ```sh
-kyacode codex-desktop on glm-5.3-flash   # build the gateway home for a model
+kyacode codex-desktop on                 # build/refresh the gateway home
+kyacode codex-desktop on glm-5.3-flash   # ... with an explicit model pin
 kyacode codex-desktop open               # launch the gateway instance
 ```
 
-- `on <model>` builds the gateway home with the app's own bundled engine
+- `on [model]` builds the gateway home with the app's own bundled engine
   (the catalog is harvested by the same engine generation the instance
-  runs), so no editor is needed. Re-run it to change the model; it
-  refuses while the gateway instance runs.
-- `open` reinstalls the shim first (a `kyacode update` never leaves a
-  stale copy behind) and refuses if your login shell exports
-  `CODEX_CLI_PATH` (even as an empty value): the app re-reads the login
-  shell's environment at startup, and that export would take the
-  instance off the shim.
+  runs), so no editor is needed. Without a model it keeps the current
+  home's model when still served, else picks the first chat gateway model.
+  Re-run it to change the model or follow a gateway change; it refuses
+  while the gateway instance runs.
+- `open` refuses a stale home (run `on` to rebuild it), re-checks
+  the app's signed engine and records it, refreshes the shim (a `kyacode
+  update` never leaves an old copy behind), and refuses if your login
+  shell exports `CODEX_CLI_PATH` (even as an empty value): the app
+  re-reads the login shell's environment at startup, and that export would
+  take the instance off the shim.
 - The key goes to one binary only: the engine inside ChatGPT.app in
   `/Applications` or `~/Applications`, which `on` and `open` check is
   signed by OpenAI and record in the desktop home. The shim reads that

@@ -18,7 +18,7 @@ func TestCmdlineMatchesMarker(t *testing.T) {
 	marker := strings.ToLower("--user-data-dir=" + dir)
 	yes := []string{
 		`"C:\...\ChatGPT.exe" --user-data-dir="` + dir + `" --no-first-run`,
-		`"C:\...\ChatGPT.exe" --user-data-dir=` + dir,               // unquoted form
+		`"C:\...\ChatGPT.exe" --user-data-dir=` + dir,                         // unquoted form
 		`"C:\...\ChatGPT.EXE" --USER-DATA-DIR="` + strings.ToUpper(dir) + `"`, // case-insensitive
 	}
 	for _, line := range yes {
@@ -27,14 +27,85 @@ func TestCmdlineMatchesMarker(t *testing.T) {
 		}
 	}
 	no := []string{
-		`"C:\...\ChatGPT.exe" --no-first-run --no-pings`,           // everyday instance
-		`--user-data-dir=C:\some\other\profile`,                    // a different profile
-		`--user-data-dir-prefix=` + dir,                            // a prefix collision must not count
+		`"C:\...\ChatGPT.exe" --no-first-run --no-pings`, // everyday instance
+		`--user-data-dir=C:\some\other\profile`,          // a different profile
+		`--user-data-dir-prefix=` + dir,                  // a prefix collision must not count
 	}
 	for _, line := range no {
 		if cmdlineMatchesMarker(line, marker) {
 			t.Errorf("marker matched in %q", line)
 		}
+	}
+}
+
+// TestWindowsDesktopTargetValidatesManagedRuntime pins the gateway target
+// of the Windows desktop route: the home's engine record must exist, name
+// the app's current managed runtime, and carry the fingerprint of the
+// file on disk.
+func TestWindowsDesktopTargetValidatesManagedRuntime(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	bin := filepath.Join(local, "OpenAI", "Codex", "bin")
+	engine := filepath.Join(bin, "aaaa", "codex.exe")
+	if err := os.MkdirAll(filepath.Dir(engine), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(engine, []byte("managed-engine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home, err := DesktopHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := desktopGatewayTarget(); err == nil || !strings.Contains(err.Error(), "no engine recorded") {
+		t.Fatalf("missing engine record: %v", err)
+	}
+	fp, err := VerifiedEngine(engine, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDesktopEngine(home, engine, fp); err != nil {
+		t.Fatal(err)
+	}
+	gotHome, gotEngine, err := desktopGatewayTarget()
+	if err != nil || gotHome != home || gotEngine != engine {
+		t.Fatalf("target = (%q, %q, %v), want (%q, %q, nil)", gotHome, gotEngine, err, home, engine)
+	}
+	// The engine file replaced after the record: refused.
+	if err := os.WriteFile(engine, []byte("updated-engine-bytes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := desktopGatewayTarget(); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("replaced engine: %v", err)
+	}
+	// Re-record, then let the app update to another managed runtime: the
+	// recorded engine no longer names the current runtime and is refused.
+	fp, err = VerifiedEngine(engine, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDesktopEngine(home, engine, fp); err != nil {
+		t.Fatal(err)
+	}
+	newer := filepath.Join(bin, "bbbb", "codex.exe")
+	if err := os.MkdirAll(filepath.Dir(newer), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newer, []byte("newer-engine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(newer, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := desktopGatewayTarget(); err == nil || !strings.Contains(err.Error(), "managed runtime is now") {
+		t.Fatalf("updated managed runtime: %v", err)
 	}
 }
 

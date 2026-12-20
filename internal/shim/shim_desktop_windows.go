@@ -305,10 +305,58 @@ func desktopVanillaRuntime() (string, bool, error) {
 	}
 }
 
-// desktopGatewayTarget: the gateway instance runs on the codex-gui home
-// with the recorded runtime (the engine `launch codex-gui` harvested the
-// catalog with).
+// DesktopManagedRuntime resolves the desktop app's own managed engine:
+// the single codex.exe under %LOCALAPPDATA%\OpenAI\Codex\bin. The
+// gateway desktop home is harvested from and runs on this engine, the
+// same generation the everyday app uses.
+func DesktopManagedRuntime() (string, error) {
+	exe, _, err := desktopVanillaRuntime()
+	return exe, err
+}
+
+// desktopGatewayTarget: the gateway instance runs on the desktop app's
+// own codex-desktop home with the managed engine recorded there (by
+// `kyacode codex-desktop on`). The record is re-validated at every
+// spawn: it must name the app's current managed runtime, and the file
+// must still be the one recorded.
 func desktopGatewayTarget() (home, engine string, err error) {
-	home, err = HomeDir()
-	return home, "", err
+	home, err = DesktopHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	return windowsDesktopTargetAt(home)
+}
+
+// DesktopEngine validates home's recorded desktop engine and returns it.
+// It is the same check the shim performs at spawn, exposed so
+// `codex-desktop open` and `status` can report an unusable record before
+// a launch and never rewrite the record under a live instance.
+func DesktopEngine(home string) (string, error) {
+	_, engine, err := windowsDesktopTargetAt(home)
+	return engine, err
+}
+
+func windowsDesktopTargetAt(home string) (string, string, error) {
+	rec := readDesktopEngine(home)
+	if rec.Engine == "" {
+		return "", "", fmt.Errorf("no engine recorded in %s - run `kyacode codex-desktop on` to build the desktop home", home)
+	}
+	current, err := DesktopManagedRuntime()
+	if err != nil {
+		return "", "", fmt.Errorf("resolve the desktop app's managed runtime: %w", err)
+	}
+	if !strings.EqualFold(filepath.Clean(rec.Engine), filepath.Clean(current)) {
+		return "", "", fmt.Errorf("the desktop home records engine %s, but the app's managed runtime is now %s (an app update?) - quit this gateway instance and run `kyacode codex-desktop on` again", rec.Engine, current)
+	}
+	fi, err := os.Stat(rec.Engine)
+	if err != nil {
+		return "", "", fmt.Errorf("engine: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", "", fmt.Errorf("engine %q is not a regular file", rec.Engine)
+	}
+	if fp, err := engineFingerprint(rec.Engine); err != nil || rec.Fingerprint == "" || fp != rec.Fingerprint {
+		return "", "", fmt.Errorf("the engine at %s changed since kyacode verified it (an app update?) - quit this gateway instance and run `kyacode codex-desktop on` again", rec.Engine)
+	}
+	return home, rec.Engine, nil
 }

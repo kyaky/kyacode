@@ -23,3 +23,15 @@ func desktopGatewayTarget() (home, engine string, err error) { return macDesktop
 func desktopVanillaRuntime() (string, bool, error) {
 	return "", false, fmt.Errorf("the macOS desktop route has no vanilla passthrough: the everyday instance never spawns the shim")
 }
+
+// DesktopManagedRuntime is Windows-only: the macOS desktop runs the
+// engine bundled inside ChatGPT.app, recorded by `codex-desktop on`.
+func DesktopManagedRuntime() (string, error) {
+	return "", fmt.Errorf("the Codex desktop app's managed runtime is Windows-only")
+}
+
+// DesktopEngine is the Windows route's spawn-time engine check; the
+// macOS route validates its bundled engine in macDesktopTarget.
+func DesktopEngine(home string) (string, error) {
+	return "", fmt.Errorf("the Codex desktop app's engine record is Windows-only")
+}

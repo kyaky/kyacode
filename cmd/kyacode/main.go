@@ -147,8 +147,10 @@ Usage:
   kyacode codex-desktop on [model]|off|status|open
                              Wire, unwire, inspect or launch the Codex
                              (ChatGPT) desktop app on the gateway (experimental);
-                             on macOS, on takes the model the gateway
-                             home is built for
+                             on builds the desktop app's gateway home from the
+                             current gateway; an optional model pins it (the
+                             default is the home's model when still served,
+                             else the first chat gateway model)
   kyacode claude-desktop on [model]|off|status|open
                              Wire, unwire, inspect or launch the Claude
                              desktop app on the gateway (experimental);

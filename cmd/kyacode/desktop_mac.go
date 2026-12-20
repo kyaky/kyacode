@@ -265,9 +265,9 @@ func cmdDesktopMac(action string, rest []string, ch channels) error {
 		model := ""
 		if len(rest) == 1 {
 			model = strings.TrimSpace(rest[0])
-		}
-		if model == "" {
-			return fmt.Errorf("codex-desktop on needs a model on macOS: kyacode codex-desktop on <model> (see `kyacode models`)")
+			if model == "" {
+				return fmt.Errorf("empty <model> argument")
+			}
 		}
 		return cmdDesktopOnMac(model, ch)
 	case "off":
@@ -283,7 +283,7 @@ func cmdDesktopMac(action string, rest []string, ch channels) error {
 
 // cmdDesktopOnMac builds the gateway home with the app's bundled engine,
 // so the catalog is harvested by the same engine generation the gateway
-// instance will run.
+// instance will run. model may be empty (see desktopModelForBuild).
 func cmdDesktopOnMac(model string, ch channels) error {
 	app, engine, err := codexDesktopApp()
 	if err != nil {
@@ -294,6 +294,10 @@ func cmdDesktopOnMac(model string, ch channels) error {
 		return err
 	}
 	ep, err := resolveEndpoint()
+	if err != nil {
+		return err
+	}
+	model, err = desktopModelForBuild(ep, model)
 	if err != nil {
 		return err
 	}
@@ -325,7 +329,10 @@ func cmdDesktopOpenMac(ch channels) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(home, "config.toml")); err != nil {
-		return fmt.Errorf("no gateway home yet - run `kyacode codex-desktop on <model>` first")
+		return fmt.Errorf("no gateway home yet - run `kyacode codex-desktop on` first")
+	}
+	if err := requireDesktopHomeCurrent(home); err != nil {
+		return err
 	}
 	app, engine, err := codexDesktopApp()
 	if err != nil {
@@ -397,14 +404,28 @@ func cmdDesktopStatusMac(ch channels) error {
 		if _, err := os.Stat(dst); err == nil {
 			fmt.Fprintf(ch.stdout, "shim:     installed at %s\n", dst)
 		} else {
-			fmt.Fprintln(ch.stdout, "shim:     missing (run `kyacode codex-desktop on <model>`)")
+			fmt.Fprintln(ch.stdout, "shim:     missing (run `kyacode codex-desktop on`)")
 		}
 	}
 	if home, err := shim.DesktopHomeDir(); err == nil {
 		if _, err := os.Stat(filepath.Join(home, "config.toml")); err == nil {
-			fmt.Fprintf(ch.stdout, "home:     %s\n", home)
+			builtFor, model, want, stale, gerr := desktopHomeGateway(home)
+			if model == "" {
+				model = "<unset>"
+			}
+			fmt.Fprintf(ch.stdout, "home:     %s (model %s)\n", home, model)
+			switch {
+			case gerr != nil:
+				fmt.Fprintf(ch.stdout, "gateway:  cannot compare the home with the configured gateway (%v)\n", gerr)
+			case builtFor == "":
+				fmt.Fprintln(ch.stdout, "gateway:  the home carries no gateway base_url - run `kyacode codex-desktop on` to rebuild it")
+			case stale:
+				fmt.Fprintf(ch.stdout, "gateway:  STALE - home built for %s, configured gateway is %s; run `kyacode codex-desktop on`\n", builtFor, want)
+			default:
+				fmt.Fprintf(ch.stdout, "gateway:  current (%s)\n", builtFor)
+			}
 		} else {
-			fmt.Fprintln(ch.stdout, "home:     missing (run `kyacode codex-desktop on <model>`)")
+			fmt.Fprintln(ch.stdout, "home:     missing (run `kyacode codex-desktop on`)")
 		}
 	}
 	profile := shim.ElectronProfileDirValue()

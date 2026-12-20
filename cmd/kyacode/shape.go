@@ -57,11 +57,11 @@ const (
 type refusalStyle int
 
 const (
-	noArgs            refusalStyle = iota // argumentless: "takes no arguments (got …)"
-	authDataLeaks                         // counted, never echoed; names the sole legal arg
-	exactlyOne                            // bounded data mover: "takes exactly one url (got N: …)"
-	actionOptionalData                    // action word plus at most one optional data argument
-	bodyParsed                            // launch: mid-parse guards in the body own the shape
+	noArgs             refusalStyle = iota // argumentless: "takes no arguments (got …)"
+	authDataLeaks                          // counted, never echoed; names the sole legal arg
+	exactlyOne                             // bounded data mover: "takes exactly one url (got N: …)"
+	actionOptionalData                     // action word plus at most one optional data argument
+	bodyParsed                             // launch: mid-parse guards in the body own the shape
 )
 
 // shapeSentinelBodyParsed marks a bodyParsed row: the gate passes the
@@ -112,9 +112,10 @@ var shapeTable = []argShape{
 	{
 		// codex-desktop (the Codex/ChatGPT desktop app; named `desktop`
 		// before v0.5.0) takes the ACTION (on|off|status|open) first; on
-		// macOS `on` takes the MODEL the gateway home is built for
-		// (Windows builds that home with `launch codex-gui` and refuses
-		// it). The body owns both vocabularies and their refusals.
+		// macOS and Windows `on` may take the MODEL the desktop app's own
+		// gateway home is built for (omitted: the current model when the
+		// gateway still serves it, else the first chat gateway model).
+		// The body owns both vocabularies and their refusals.
 		name: "codex-desktop", maxArgs: 2, helpFirst: true, noun: "model",
 		leak: echoFree, style: actionOptionalData, tier: tierFailedCommand,
 	},

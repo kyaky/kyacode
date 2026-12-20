@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -262,9 +261,11 @@ func codexVersionProbe(codexPath string) string {
 
 // writeCodexGuiHome writes a persistent home's managed layer (the home
 // named name) with the engine at codexPath: the model catalog harvested
-// from that engine and the config.toml wiring. The editor launch writes
-// the codex-gui home with the PATH codex; the macOS desktop writes its
-// own codex-desktop home with the app's bundled engine, in publish mode.
+// from that engine and the config.toml wiring, keeping the home's
+// non-managed keys and tables. The editor launch writes the codex-gui
+// home with the PATH codex; the desktop routes write their own
+// codex-desktop home with the app's engine (its bundled engine on macOS,
+// its managed runtime on Windows), in publish mode.
 //
 // Publish mode exists because the desktop's startup probes run without
 // the lease (needsLease) and may read the home while it is rewritten:
@@ -302,13 +303,15 @@ func writeCodexGuiHome(name string, ep Endpoint, model string, cat Catalog, code
 	if err != nil {
 		return nil, "", err
 	}
+	existingConfig, _ := os.ReadFile(filepath.Join(sb.Root(), "config.toml"))
+	configBody := []byte(codexConfigTomlMerged(pairs, existingConfig))
 	if !publish {
-		if err := sb.Write("config.toml", []byte(codexConfigToml(pairs))); err != nil {
+		if err := sb.Write("config.toml", configBody); err != nil {
 			return nil, "", err
 		}
 		return sb, version, nil
 	}
-	if err := sb.Write("config.toml.kyacode-new", []byte(codexConfigToml(pairs))); err != nil {
+	if err := sb.Write("config.toml.kyacode-new", configBody); err != nil {
 		return nil, "", err
 	}
 	if err := os.Rename(filepath.Join(sb.Root(), "config.toml.kyacode-new"), filepath.Join(sb.Root(), "config.toml")); err != nil {
@@ -331,33 +334,25 @@ var publishedCatalog = regexp.MustCompile(`^models-[0-9a-f]{12}\.json$`)
 // configuredCatalog reads the model_catalog_json path a config.toml
 // names ("" when absent or unreadable).
 func configuredCatalog(configPath string) string {
-	b, err := os.ReadFile(configPath)
+	w, err := ReadCodexHomeWiring(configPath)
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(k) != "model_catalog_json" {
-			continue
-		}
-		if p, err := strconv.Unquote(strings.TrimSpace(v)); err == nil {
-			return p
-		}
-	}
-	return ""
+	return w.Catalog
 }
 
-// PrepareCodexDesktopHome builds the macOS desktop app's own gateway
-// home (shim.DesktopHomeName) with the app's bundled engine
-// (enginePath, whose signature the caller has verified; verified is the
-// fingerprint of that check, and the record is refused if the file
-// changed since): the model is checked the way `launch codex-gui` checks
-// it, and the home's lease is HELD across the whole rewrite, so a
-// gateway instance starting meanwhile can neither be rewired under nor
-// race the write (it is refused until the rewrite ends, or the rewrite
-// is refused while it runs). The shim is installed. The editor's
-// codex-gui home, runtime record and enable flag are never touched.
-// Returns the home and the engine's version line.
+// PrepareCodexDesktopHome builds the desktop app's own gateway home
+// (shim.DesktopHomeName) with the engine the route runs (enginePath: the
+// app's bundled engine on macOS, its managed runtime on Windows).
+// verified is the fingerprint returned around the caller's verification
+// (a code-signature check on macOS, a pass over the file on Windows), and
+// the recorded engine is refused if the file changed since. The model is
+// checked the way `launch codex-gui` checks it, and the home's lease is
+// HELD across the whole rewrite, so a gateway instance starting meanwhile
+// can neither be rewired under nor race the write (it is refused until
+// the rewrite ends, or the rewrite is refused while it runs). The shim is
+// installed. The editor's codex-gui home, runtime record and enable flag
+// are never touched. Returns the home and the engine's version line.
 func PrepareCodexDesktopHome(ep Endpoint, model, enginePath, verified string) (string, string, error) {
 	if err := codexGuiSpec.CheckModelArg(model); err != nil {
 		return "", "", err
@@ -371,7 +366,7 @@ func PrepareCodexDesktopHome(ep Endpoint, model, enginePath, verified string) (s
 	}
 	lease, err := sandbox.AcquireLease(sb.Root())
 	if err != nil {
-		return "", "", fmt.Errorf("a gateway desktop instance is running on %s - quit it, then re-run `kyacode codex-desktop on <model>` (%v)", sb.Root(), err)
+		return "", "", fmt.Errorf("a gateway desktop instance is running on %s - quit it, then re-run `kyacode codex-desktop on` (%v)", sb.Root(), err)
 	}
 	defer lease.Release()
 	_, version, err := writeCodexGuiHome(shim.DesktopHomeName, ep, model, Resolve(ep, model), enginePath, true)
